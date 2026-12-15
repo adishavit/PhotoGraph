@@ -44,10 +44,27 @@ const color = d => dayColor(d, dark);
 let markers = [];
 
 // ---- reading photos ----
+// After OK in the picker, the phone prepares the photos (iOS converts HEIC to JPEG, or fetches them from iCloud) before
+// the page gets any: that can take a minute with no sign in the picker, so the page says it is waiting.
+let beforePick = null;   // status to restore if the picker is cancelled
+ui.fileInput.addEventListener("click", () => {
+  beforePick = { text: ui.status.textContent, busy: !ui.progress.hidden };
+  setStatus("Waiting for the photos… after OK, the phone can take a minute to prepare them.");
+  ui.progress.removeAttribute("value");   // indeterminate
+  ui.progress.hidden = false;
+});
+function restoreAfterPick() {
+  if (!beforePick) return;
+  setStatus(beforePick.text, 0);
+  ui.progress.hidden = !beforePick.busy;
+  beforePick = null;
+}
+ui.fileInput.addEventListener("cancel", restoreAfterPick);
 ui.fileInput.addEventListener("change", async () => {
   const files = [...(ui.fileInput.files || [])];
   ui.fileInput.value = "";   // the same photos can be picked again
-  if (!files.length) return;
+  if (!files.length) { restoreAfterPick(); return; }
+  beforePick = null;
   const gen = ++state.generation;
   hideError();
   setBusy(true);

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoGraph · picker speed test</title>
+<style>
+  body { font: 15px/1.4 system-ui, -apple-system, sans-serif; margin: 0; padding: 16px; max-width: 640px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .pick { display: block; margin: 12px 0 4px; padding: 14px; border-radius: 10px; background: #1769e0; color: #fff; text-align: center; font-weight: 600; }
+  .pick.b { background: #0b8a5f; }
+  .pick input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .note { color: #666; font-size: 13px; margin: 0 0 8px; }
+  #wait { font-weight: 600; min-height: 1.4em; margin: 12px 0; }
+  pre { background: #f3f3f3; padding: 10px; border-radius: 8px; white-space: pre-wrap; font-size: 12px; }
+  .thumbs img { width: 64px; height: 64px; margin: 2px; border-radius: 4px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #ccc; background: #fff; }
+</style>
+</head>
+<body>
+<h1>Picker speed test</h1>
+<p class="note">Pick the <b>same photos</b> (e.g. the 4 that were slow) with A, then with B. The page times from your tap
+  until the photos arrive, and checks what arrived. Then copy the report.</p>
+
+<label class="pick">A · as the app now (accept="image/*")<input type="file" multiple accept="image/*" data-name="A"></label>
+<label class="pick b">B · also accepts HEIC<input type="file" multiple accept="image/*,image/heic,image/heif,.heic,.heif" data-name="B"></label>
+
+<div id="wait"></div>
+<div class="thumbs" id="thumbs"></div>
+<pre id="report"></pre>
+<button id="copy">Copy report</button>
+
+<script type="module">
+import { readExif } from "../js/exif.js";
+import { makeThumb } from "../js/thumbs.js";
+
+const report = document.getElementById("report"), wait = document.getElementById("wait"), thumbs = document.getElementById("thumbs");
+const line = s => { report.textContent += s + "\n"; };
+line(navigator.userAgent);
+let t0 = 0, timer = 0;
+
+for (const input of document.querySelectorAll("input[type=file]")) {
+  const name = input.dataset.name;
+  input.addEventListener("click", () => {
+    t0 = performance.now();
+    clearInterval(timer);
+    timer = setInterval(() => { wait.textContent = `${name}: waiting for the photos… ${((performance.now() - t0) / 1000).toFixed(0)} s`; }, 250);
+  });
+  input.addEventListener("cancel", () => { clearInterval(timer); wait.textContent = `${name}: cancelled`; });
+  input.addEventListener("change", async () => {
+    clearInterval(timer);
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const files = [...input.files];
+    input.value = "";
+    wait.textContent = `${name}: ${files.length} photo(s) arrived after ${secs} s`;
+    const mb = files.reduce((a, f) => a + f.size, 0) / 1e6;
+    line(`\n${name}: ${files.length} file(s) after ${secs} s (from tap to arrival, includes your time in the picker), ${mb.toFixed(1)} MB`);
+    for (const f of files) {
+      let gps = "?", thumb = "?";
+      try { const ex = await readExif(f); gps = ex.lat === null ? "no GPS" : "GPS ok"; } catch (e) { gps = "EXIF error: " + e.message; }
+      const t1 = performance.now();
+      const url = await makeThumb(f);
+      thumb = url ? `thumb ok ${(performance.now() - t1).toFixed(0)} ms` : "thumb FAILED";
+      if (url) { const img = new Image(); img.src = url; thumbs.append(img); }
+      line(`  ${f.name} · ${f.type || "no type"} · ${(f.size / 1e6).toFixed(1)} MB · ${gps} · ${thumb}`);
+    }
+  });
+}
+document.getElementById("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(report.textContent); wait.textContent = "Report copied."; }
+  catch { wait.textContent = "Copy failed: select the report text and copy it."; }
+});
+</script>
+</body>
+</html>
