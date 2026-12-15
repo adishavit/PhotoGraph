@@ -47,6 +47,34 @@
 <main id="map" aria-label="Trip map"></main>
 <section id="days" aria-label="Trip days" hidden></section>
 
+<script>
+  // Diagnostics: show errors that would otherwise be silent (e.g. a module failing to load on one browser).
+  (function () {
+    function show(msg) {
+      var s = document.getElementById("status"), l = document.getElementById("log");
+      if (s) s.textContent = "Error: " + msg + " (details under About · diagnostics)";
+      if (l) l.textContent += (l.textContent ? "\n" : "") + "ERROR " + msg + " · " + navigator.userAgent;
+    }
+    window.addEventListener("error", function (e) {
+      var t = e.target;
+      if (t && t !== window && (t.src || t.href)) {
+        if (t.tagName === "SCRIPT" || t.tagName === "LINK") show("failed to load " + (t.src || t.href));
+        return;   // images and tiles report their own failures
+      }
+      show((e.message || "script error") + (e.filename ? " at " + e.filename.split("/").pop() + ":" + e.lineno + ":" + e.colno : ""));
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      var r = e.reason;
+      show("unhandled: " + (r && (r.stack || r.message) || String(r)));
+    });
+    document.addEventListener("change", function (e) {
+      if (!e.target || e.target.id !== "fileInput") return;
+      var n = e.target.files ? e.target.files.length : 0, l = document.getElementById("log"), s = document.getElementById("status");
+      if (l) l.textContent += (l.textContent ? "\n" : "") + "picker returned " + n + " file(s)";
+      if (s && s.textContent.indexOf("Error:") !== 0) s.textContent = "Picker returned " + n + " photo(s)…";   // the app replaces this at once if it is running
+    }, true);
+  })();
+</script>
 <script src="vendor/leaflet-1.9.4/leaflet.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
