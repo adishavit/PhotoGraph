@@ -40,3 +40,38 @@ test("classifyGaps: a flight is a jump; a drive and an untimed gap are routed", 
   assert.equal(g[2].seconds, null);
   assert.ok(Math.abs(g[0].dist - 53_800) < 300);
 });
+
+import { tripDay, buildTrip } from "../js/trip.js";
+
+test("tripDay: a day runs 04:00 to 04:00 local time", () => {
+  assert.equal(tripDay("2026-12-10T04:00:00"), "2026-12-10");
+  assert.equal(tripDay("2026-12-11T03:59:59"), "2026-12-10");
+  assert.equal(tripDay("2026-12-11T00:30:00"), "2026-12-10");
+  assert.equal(tripDay("2026-01-01T02:00:00"), "2025-12-31");   // across a year
+  assert.equal(tripDay("2026-03-01T01:00:00"), "2026-02-28");   // across a month
+  assert.equal(tripDay(null), null);
+});
+
+test("buildTrip: days, per-day stops, overnight gap belongs to the next day, hotel night is 'same'", () => {
+  const W = (name, lat, lon, wall, off = "+02:00") => ({ name, lat, lon, wallClock: wall, time: Date.parse(wall + off) });
+  const t = buildTrip([
+    W("a", 31.7767, 35.2345, "2026-12-10T09:00:00"),
+    W("hotel-night", 31.7800, 35.2200, "2026-12-11T01:30:00"),   // after midnight: still day 1
+    W("hotel-morning", 31.78001, 35.22001, "2026-12-11T08:00:00"),
+    W("deadsea", 31.2003, 35.3628, "2026-12-11T12:00:00"),
+  ]);
+  assert.deepEqual(t.days.map(d => [d.key, d.firstStop, d.endStop]), [["2026-12-10", 0, 2], ["2026-12-11", 2, 4]]);
+  assert.deepEqual(t.stops.map(s => s.day), [0, 0, 1, 1]);
+  assert.deepEqual(t.gaps.map(g => [g.kind, g.day]), [["route", 0], ["same", 1], ["route", 1]]);
+});
+
+test("buildTrip: after a westward flight the local date repeats: stays on the same day, never goes back", () => {
+  const W = (name, lat, lon, wall, off) => ({ name, lat, lon, wallClock: wall, time: Date.parse(wall + off) });
+  const t = buildTrip([
+    W("tlv", 32.0853, 34.7818, "2026-12-11T09:00:00", "+02:00"),
+    W("nyc", 40.7128, -74.006, "2026-12-11T05:00:00", "-05:00"),   // later in absolute time, earlier local clock
+    W("nyc2", 40.75, -73.98, "2026-12-12T10:00:00", "-05:00"),
+  ]);
+  assert.deepEqual(t.days.map(d => d.key), ["2026-12-11", "2026-12-12"]);
+  assert.deepEqual(t.days.map(d => d.photos.map(p => p.name)), [["tlv", "nyc"], ["nyc2"]]);
+});

@@ -1,22 +1,27 @@
-// PhotoGraph: rebuilds a trip from the location and time stored in photos, and draws it along roads.
+// PhotoGraph: rebuilds a trip from the location and time stored in photos, day by day, on a map.
 import { readExif, photoTime } from "./exif.js";
-import { filterByTime, sortByTime, groupStops, classifyGaps } from "./trip.js";
+import { filterByTime, buildTrip } from "./trip.js";
 import { routeGaps } from "./route.js";
+import { lookupPlaces } from "./places.js";
 import { encodeTripHash, decodeTripHash, buildGpx, googleMapsUrl } from "./share.js";
-import { createMap, drawTrip } from "./map.js";
+import { createMap, drawTrip, fitPoints, prefersDark } from "./map.js";
+import { dayColor, formatKm, formatDate, clock, stopName } from "./days.js";
+import { renderDays, stopPopup } from "./panel.js";
+import { makeThumb } from "./thumbs.js";
+import { openLightbox } from "./lightbox.js";
 
 const $ = id => document.getElementById(id);
 const ui = {
   fileInput: $("fileInput"), shareBtn: $("shareBtn"), gpxBtn: $("gpxBtn"), gmapsBtn: $("gmapsBtn"), clearBtn: $("clearBtn"),
   startTime: $("startTime"), endTime: $("endTime"), filterReset: $("filterReset"), filterState: $("filterState"),
-  progress: $("progress"), status: $("status"), stats: $("stats"), errorBox: $("errorBox"), log: $("log"),
+  progress: $("progress"), status: $("status"), stats: $("stats"), errorBox: $("errorBox"), log: $("log"), days: $("days"),
 };
 
 // ---- diagnostics ----
 const logLines = [];
 function log(msg) {
   logLines.push(new Date().toISOString().slice(11, 19) + " " + msg);
-  if (logLines.length > 200) logLines.shift();
+  if (logLines.length > 300) logLines.shift();
   ui.log.textContent = logLines.join("\n");
 }
 function showError(msg) { ui.errorBox.textContent = String(msg || "Unknown error"); ui.errorBox.hidden = false; log("error: " + msg); }
@@ -25,12 +30,18 @@ window.addEventListener("unhandledrejection", e => showError(e.reason?.message |
 
 // ---- state ----
 const state = {
-  photos: [],          // photos with a location: {name, lat, lon, time, wallClock, timeSource}
+  photos: [],          // photos with a location: {name, file, lat, lon, time, wallClock, timeSource, thumb?}
   counts: null,        // {picked, noLocation, unreadable}
-  trip: null,          // {stops, segments, shared}
-  generation: 0,       // bumps on every new build, so a slower older build can't overwrite a newer one
+  trip: null,          // {days, stops, gaps, segments, shared, legacy}
+  places: [],          // place per stop index (null: unknown)
+  selectedDay: null,   // null: all days
+  routing: false,
+  generation: 0,       // bumps on every new trip, so slower work for an older trip can't overwrite a newer one
 };
 const m = createMap($("map"), log);
+const dark = prefersDark();
+const color = d => dayColor(d, dark);
+let markers = [];
 
 // ---- reading photos ----
 ui.fileInput.addEventListener("change", async () => {
@@ -48,62 +59,84 @@ ui.fileInput.addEventListener("change", async () => {
       const ex = await readExif(f);
       if (ex.lat === null) { counts.noLocation++; continue; }
       const t = photoTime(ex, f.lastModified);
-      photos.push({ name: f.name, lat: ex.lat, lon: ex.lon, time: t.time, wallClock: t.wallClock, timeSource: t.source });
+      photos.push({ name: f.name, file: f, lat: ex.lat, lon: ex.lon, time: t.time, wallClock: t.wallClock, timeSource: t.source });
     } catch (e) { counts.unreadable++; log(`${f.name}: ${e.message}`); }
   }
   if (gen !== state.generation) return;
   log(`read ${files.length} files: ${photos.length} with location, ${counts.noLocation} without, ${counts.unreadable} unreadable`);
   const noTz = photos.filter(p => p.timeSource !== "exif").length;
   if (noTz) log(`${noTz} photo(s) without a time zone in EXIF: ordered by this device's time zone or file time`);
+  releaseThumbs(state.photos);
   state.photos = photos;
   state.counts = counts;
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-  await build();
+  build();
+  makeThumbs(photos, gen);
 });
 
 // ---- trip ----
-async function build() {
+function build() {
   const gen = ++state.generation;
   hideError();
   const kept = filterByTime(state.photos, ui.startTime.value, ui.endTime.value);
   const filtered = state.photos.length - kept.length;
   ui.filterState.textContent = ui.startTime.value || ui.endTime.value ? `· ${filtered} photo${filtered === 1 ? "" : "s"} hidden` : "";
   ui.stats.textContent = photoStats(state.counts, filtered);
-  if (kept.length < 2) {
+  state.places = [];
+  if (kept.length < 1) {
     m.tripLayer.clearLayers();
     state.trip = null;
     setBusy(false);
-    setButtons();
-    setStatus(state.photos.length
-      ? (kept.length ? "Only one photo in this time range: need at least two places." : "No photos in this time range.")
+    render();
+    setStatus(state.photos.length ? "No photos in this time range."
       : state.counts ? "None of these photos has a location." : "Choose photos that have a location.");
     if (state.counts && !state.photos.length) ui.stats.textContent += " · Location must have been on in the camera when the photos were taken.";
     return;
   }
-  const stops = groupStops(sortByTime(kept));
-  if (stops.length < 2) {
-    drawTrip(m, stops, []);
-    state.trip = { stops, segments: [], shared: false };
-    setBusy(false);
-    setButtons();
-    setStatus("All photos were taken at one place.");
-    return;
-  }
-  const gaps = classifyGaps(stops);
-  setBusy(true);
-  // draw stops and straight placeholders at once, then roads as they arrive
-  drawTrip(m, stops, gaps.map(g => ({ kind: "straight", points: [[stops[g.from].lat, stops[g.from].lon], [stops[g.to].lat, stops[g.to].lon]] })));
-  const segments = await routeGaps(stops, gaps, {
-    onProgress: (done, total) => { if (gen === state.generation) setStatus(`Finding roads… ${done} of ${total}`, (done / total) * 100); },
-  });
-  if (gen !== state.generation) return;
-  drawTrip(m, stops, segments, { fit: false });
-  state.trip = { stops, segments, shared: false };
-  setBusy(false);
-  setButtons();
-  setStatus(routeSummary(stops, segments));
-  log(segments.map((s, i) => `gap ${i + 1}: ${s.kind} (${s.reason}) ${(s.distance / 1000).toFixed(1)} km`).join("\n"));
+  const t = buildTrip(kept);
+  // straight placeholders until the roads arrive
+  const segments = t.gaps.map(g => ({ from: g.from, to: g.to, kind: g.kind === "same" ? "none" : "straight", reason: "pending",
+    points: [[t.stops[g.from].lat, t.stops[g.from].lon], [t.stops[g.to].lat, t.stops[g.to].lon]], distance: g.dist }));
+  state.trip = { ...t, segments, shared: false, legacy: false };
+  state.selectedDay = t.days.length === 1 ? 0 : null;
+  render({ fit: true });
+  log(`${t.days.length} day(s), ${t.stops.length} place(s): ` + t.days.map(d => `${d.key} ${d.endStop - d.firstStop}`).join(", "));
+
+  // roads and place names in parallel (different services, each rate-limited)
+  state.routing = t.gaps.length > 0;
+  setBusy(state.routing);
+  if (state.routing) {
+    routeGaps(t.stops, t.gaps, {
+      onProgress: (done, total) => { if (gen === state.generation) setStatus(`Finding roads… ${done} of ${total}`, (done / total) * 100); },
+    }).then(segs => {
+      if (gen !== state.generation) return;
+      state.trip.segments = segs;
+      state.routing = false;
+      setBusy(false);
+      log(segs.map((s, i) => `gap ${i + 1}: ${s.kind} (${s.reason}) ${(s.distance / 1000).toFixed(1)} km`).join("\n"));
+      render();
+    });
+  } else render();
+  lookupPlaces(t.stops, {
+    onPlace: (i, place) => { if (gen === state.generation) { state.places[i] = place; scheduleRender(); } },
+    isCancelled: () => gen !== state.generation,
+    language: (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language]).filter(Boolean).join(","),
+  }).then(() => { if (gen === state.generation) log(`place names: ${state.places.filter(Boolean).length} of ${t.stops.length}`); });
 }
+
+// Thumbnails, one at a time, in trip order (so the first days fill in first).
+async function makeThumbs(photos, gen) {
+  const ordered = [...photos].sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
+  let made = 0;
+  for (const p of ordered) {
+    if (gen !== state.generation && !state.photos.includes(p)) return;   // a new set of photos was picked
+    if (p.thumb) continue;
+    p.thumb = await makeThumb(p.file);
+    if (p.thumb) { made++; scheduleRender(); }
+  }
+  log(`thumbnails: ${made} of ${photos.length}`);
+}
+function releaseThumbs(photos) { for (const p of photos) if (p.thumb) URL.revokeObjectURL(p.thumb); }
 
 function photoStats(c, filtered) {
   if (!c) return "";
@@ -114,22 +147,96 @@ function photoStats(c, filtered) {
   return `${c.picked} photo${c.picked === 1 ? "" : "s"}: ` + parts.join(" · ");
 }
 
-const REASON_TEXT = {
-  "jump": "too fast to drive", "no-route": "no road route", "detour": "road route implausibly long", "unavailable": "routing service unavailable",
+const REASON_TEXT = {   // [one, many], read after a count: "2 implausible road detours"
+  "jump": ["too fast to drive", "too fast to drive"], "no-route": ["without a road route", "without a road route"],
+  "detour": ["implausible road detour", "implausible road detours"], "unavailable": ["not routed (service down)", "not routed (service down)"],
 };
 
-function routeSummary(stops, segments) {
-  const roadKm = segments.filter(s => s.kind === "road").reduce((a, s) => a + s.distance, 0) / 1000;
-  const straight = segments.filter(s => s.kind === "straight");
-  let text = `${stops.length} places · ${roadKm.toFixed(roadKm < 10 ? 1 : 0)} km by road`;
+function tripSummary(t) {
+  const drawn = t.segments.filter(s => s.kind !== "none");
+  const roadM = drawn.filter(s => s.kind === "road").reduce((a, s) => a + s.distance, 0);
+  const parts = [];
+  if (t.days.length > 1) parts.push(`${t.days.length} days`);
+  parts.push(`${t.stops.length} place${t.stops.length === 1 ? "" : "s"}`);
+  if (roadM) parts.push(`${formatKm(roadM)} by road`);
+  const straight = drawn.filter(s => s.kind === "straight" && s.reason !== "shared" && s.reason !== "pending");
+  let text = parts.join(" · ");
   if (straight.length) {
     const why = {};
     for (const s of straight) why[s.reason] = (why[s.reason] || 0) + 1;
     text += ` · ${straight.length} straight line${straight.length === 1 ? "" : "s"}: ` +
-      Object.entries(why).map(([r, n]) => `${n} ${REASON_TEXT[r] || r}`).join(", ");
+      Object.entries(why).map(([r, n]) => `${n} ${REASON_TEXT[r] ? REASON_TEXT[r][n === 1 ? 0 : 1] : r}`).join(", ");
   }
   return text;
 }
+
+// ---- rendering ----
+let renderTimer = 0, mapDirty = false;
+function scheduleRender() {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => { renderTimer = 0; render(); }, 250);
+}
+
+function render({ fit = false } = {}) {
+  const t = state.trip;
+  setButtons();
+  ui.days.hidden = !t;
+  if (!t) { ui.days.replaceChildren(); markers = []; return; }
+  // Redrawing the map closes an open popup: while one is open, update only the panel and redraw when it closes.
+  if (openPopupStop() === null) {
+    markers = drawTrip(m, { trip: t, selectedDay: state.selectedDay, color, popup: i => stopPopup(t, i, state.places, handlers) });
+    mapDirty = false;
+  } else mapDirty = true;
+  renderDays(ui.days, { trip: t, places: state.places, selectedDay: state.selectedDay, color }, handlers);
+  if (!state.routing) setStatus(t.shared ? (t.legacy ? "Shared route" : `Shared trip · ${tripSummary(t)}`) : tripSummary(t));
+  if (fit) fitPoints(m, visiblePoints(), false);
+}
+
+function openPopupStop() {
+  const i = markers.findIndex(mk => mk && mk.isPopupOpen && mk.isPopupOpen());
+  return i === -1 ? null : i;
+}
+m.map.on("popupclose", () => { if (mapDirty) setTimeout(() => { if (openPopupStop() === null) render(); }, 0); });
+
+function visiblePoints() {
+  const t = state.trip, d = state.selectedDay;
+  if (!t) return [];
+  const stops = t.stops.filter(s => d === null || s.day === d).map(s => [s.lat, s.lon]);
+  const segs = t.segments.filter(s => s.kind !== "none" && (d === null || (t.stops[s.to].day === d && t.stops[s.from].day === d)));
+  return [...stops, ...segs.flatMap(s => s.points)];
+}
+
+const handlers = {
+  selectDay(d) {
+    state.selectedDay = d;
+    m.map.closePopup();
+    render();
+    ui.days.scrollTop = 0;
+    fitPoints(m, visiblePoints());
+  },
+  focusStop(i) {
+    const t = state.trip;
+    if (!t) return;
+    if (state.selectedDay !== null && t.stops[i].day !== state.selectedDay) handlers.selectDay(t.stops[i].day);
+    const mk = markers[i];
+    m.map.flyTo([t.stops[i].lat, t.stops[i].lon], Math.max(m.map.getZoom(), 14), { duration: 0.6 });
+    m.map.once("moveend", () => mk && mk.openPopup());
+  },
+  openPhotos(stopIndex, photoIndex) {
+    const t = state.trip;
+    if (!t || !t.stops[stopIndex]) return;
+    const d = t.stops[stopIndex].day, day = t.days[d];
+    const items = [];
+    let start = 0;
+    for (let i = day.firstStop; i < day.endStop; i++) {
+      (t.stops[i].photos || []).forEach((p, k) => {
+        if (i === stopIndex && k === photoIndex) start = items.length;
+        items.push({ file: p.file, caption: [stopName(t, i, state.places), clock(p.wallClock), t.days.length > 1 ? `Day ${d + 1} · ${formatDate(day.key)}` : formatDate(day.key)].filter(Boolean).join(" · ") });
+      });
+    }
+    openLightbox(items, start);
+  },
+};
 
 ui.startTime.addEventListener("change", () => { if (state.photos.length) build(); });
 ui.endTime.addEventListener("change", () => { if (state.photos.length) build(); });
@@ -139,10 +246,11 @@ ui.filterReset.addEventListener("click", () => {
 });
 
 // ---- exports ----
+const hasRoute = () => !!state.trip && state.trip.stops.length > 1;
+
 ui.shareBtn.addEventListener("click", async () => {
-  const t = state.trip;
-  if (!t || t.segments.length === 0) return;
-  const url = location.origin + location.pathname + encodeTripHash(t.stops, t.segments);
+  if (!hasRoute()) return;
+  const url = location.origin + location.pathname + encodeTripHash(state.trip, state.places);
   if (navigator.share) {
     try { await navigator.share({ title: "PhotoGraph trip", url }); return; }
     catch (e) { if (e.name === "AbortError") return; }   // otherwise fall back to the clipboard
@@ -152,9 +260,8 @@ ui.shareBtn.addEventListener("click", async () => {
 });
 
 ui.gpxBtn.addEventListener("click", () => {
-  const t = state.trip;
-  if (!t || t.segments.length === 0) return;
-  const blob = new Blob([buildGpx(t.stops, t.segments)], { type: "application/gpx+xml" });
+  if (!hasRoute()) return;
+  const blob = new Blob([buildGpx(state.trip, state.places)], { type: "application/gpx+xml" });
   const url = URL.createObjectURL(blob), a = document.createElement("a");
   a.href = url; a.download = "photograph-trip.gpx";
   document.body.appendChild(a); a.click(); a.remove();
@@ -162,17 +269,20 @@ ui.gpxBtn.addEventListener("click", () => {
 });
 
 ui.gmapsBtn.addEventListener("click", () => {
-  const t = state.trip;
-  const url = t && googleMapsUrl(t.stops);
+  if (!hasRoute()) return;
+  const t = state.trip, d = state.selectedDay;
+  const stops = d === null ? t.stops : t.stops.slice(t.days[d].firstStop, t.days[d].endStop);   // the selected day, if any
+  const url = googleMapsUrl(stops.length > 1 ? stops : t.stops);
   if (url) window.open(url, "_blank", "noopener");
 });
 
 ui.clearBtn.addEventListener("click", () => {
   state.generation++;
-  state.photos = []; state.counts = null; state.trip = null;
+  releaseThumbs(state.photos);
+  state.photos = []; state.counts = null; state.trip = null; state.places = []; state.selectedDay = null; state.routing = false;
   m.tripLayer.clearLayers();
   ui.stats.textContent = ""; ui.filterState.textContent = "";
-  hideError(); setBusy(false); setButtons();
+  hideError(); setBusy(false); render();
   setStatus("Choose photos that have a location.");
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 });
@@ -183,15 +293,17 @@ function openHash() {
   const t = decodeTripHash(location.hash);
   if (!t) { log("link not recognised: " + location.hash.slice(0, 40)); return; }
   state.generation++;
-  state.photos = []; state.counts = null;
-  state.trip = { stops: t.stops, segments: t.segments, shared: true };
-  drawTrip(m, t.stops, t.segments);
-  setButtons();
-  ui.stats.textContent = t.legacy ? "Link from the previous version of PhotoGraph: route only." : "Shared trip.";
-  setStatus(t.legacy ? "Shared route" : `Shared trip · ${t.stops.length} places`);
+  releaseThumbs(state.photos);
+  state.photos = []; state.counts = null; state.routing = false;
+  state.trip = { days: t.days, stops: t.stops, gaps: [], segments: t.segments, shared: true, legacy: t.legacy };
+  state.places = t.places;
+  state.selectedDay = t.days.length === 1 ? 0 : null;
+  ui.stats.textContent = t.legacy ? "Link from the previous version of PhotoGraph: route only." : "Shared trip: places and route, no photos.";
+  render({ fit: true });
 }
 window.addEventListener("hashchange", openHash);
 openHash();
+render();
 
 // ---- UI helpers ----
 function setStatus(text, pct) {
@@ -201,9 +313,9 @@ function setStatus(text, pct) {
 function setBusy(busy) { ui.progress.hidden = !busy; if (!busy) ui.progress.value = 0; }
 function hideError() { ui.errorBox.hidden = true; }
 function setButtons() {
-  const t = state.trip, hasRoute = !!t && t.segments.length > 0;
-  ui.shareBtn.disabled = !hasRoute;
-  ui.gpxBtn.disabled = !hasRoute;
-  ui.gmapsBtn.disabled = !hasRoute;
-  ui.clearBtn.disabled = !t && !state.photos.length && !state.counts;
+  const ok = hasRoute();
+  ui.shareBtn.disabled = !ok;
+  ui.gpxBtn.disabled = !ok;
+  ui.gmapsBtn.disabled = !ok;
+  ui.clearBtn.disabled = !state.trip && !state.photos.length && !state.counts;
 }

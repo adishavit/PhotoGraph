@@ -5,7 +5,46 @@ export const TRIP = Object.freeze({
   STOP_RADIUS_M: 30,         // consecutive photos closer than this to the stop's first photo belong to the same stop
   JUMP_MIN_M: 30_000,        // a gap counts as a jump (flight, fast train) only if at least this long ...
   JUMP_MIN_KMH: 300,         // ... and covered faster than this
+  DAY_START_HOUR: 4,         // a trip day runs 04:00-04:00 local time, so a late dinner stays on its day
 });
+
+/**
+ * The trip day of a local wall-clock time "YYYY-MM-DDTHH:MM:SS": its date, shifted back DAY_START_HOUR hours.
+ * @returns {string|null} "YYYY-MM-DD"
+ */
+export function tripDay(wallClock) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/.exec(wallClock || "");
+  if (!m) return null;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - TRIP.DAY_START_HOUR, +m[5]);   // UTC arithmetic: no DST effects
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * Photos (with location) -> days, stops and gaps.
+ * Days follow the photos' absolute order; a day's date never goes backwards (after a westward flight the local date
+ * can repeat: those photos stay on the current day). Photos without a time join the last day.
+ * Stops are grouped within each day, so each day starts and ends with its own stops. The gap between two days
+ * belongs to the later day (the day's travel starts from where the previous one ended).
+ * @returns {{days:{key:string|null, photos:object[], firstStop:number, endStop:number}[], stops:object[], gaps:object[]}}
+ */
+export function buildTrip(photos) {
+  const days = [];
+  for (const p of sortByTime(photos)) {
+    const last = days[days.length - 1];
+    let key = tripDay(p.wallClock);
+    if (last && (key === null || (last.key !== null && key < last.key))) key = last.key;
+    if (last && key === last.key) last.photos.push(p);
+    else days.push({ key, photos: [p] });
+  }
+  const stops = [];
+  days.forEach((d, di) => {
+    d.firstStop = stops.length;
+    for (const s of groupStops(d.photos)) stops.push({ ...s, day: di });
+    d.endStop = stops.length;
+  });
+  const gaps = classifyGaps(stops).map(g => ({ ...g, day: stops[g.to].day }));
+  return { days, stops, gaps };
+}
 
 /**
  * Keeps photos whose local wall-clock time lies within [start, end] (either may be empty).
@@ -48,6 +87,7 @@ export function groupStops(photos, radiusM = TRIP.STOP_RADIUS_M) {
 
 /**
  * One gap per pair of consecutive stops.
+ * kind "same": both stops at one place (across a day boundary): nothing to draw.
  * kind "jump": too long and too fast to have been driven: drawn as a straight line, never routed.
  * kind "route": ask the router.
  */
@@ -61,7 +101,9 @@ export function classifyGaps(stops) {
     const seconds = Number.isFinite(tA) && Number.isFinite(tB) ? Math.max(0, (tB - tA) / 1000) : null;
     const kmh = seconds ? dist / seconds * 3.6 : null;
     const jump = dist >= TRIP.JUMP_MIN_M && kmh !== null && kmh > TRIP.JUMP_MIN_KMH;
-    gaps.push({ from: i, to: i + 1, dist, seconds, kind: jump ? "jump" : "route" });
+    // "same": consecutive stops at one place (only across a day boundary, e.g. the hotel at night and next morning)
+    const kind = dist < TRIP.STOP_RADIUS_M ? "same" : jump ? "jump" : "route";
+    gaps.push({ from: i, to: i + 1, dist, seconds, kind });
   }
   return gaps;
 }

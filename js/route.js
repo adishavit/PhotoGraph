@@ -24,8 +24,8 @@ export const ROUTE = Object.freeze({
  * @param {(ms:number)=>Promise<void>} [deps.sleep]
  * @param {(done:number,total:number)=>void} [deps.onProgress]
  * @param {string} [deps.baseUrl]
- * @returns {Promise<{from:number,to:number,kind:"road"|"straight",reason:string,points:number[][],distance:number}[]>}
- *   reason: "routed" | "cached" | "jump" | "no-route" | "detour" | "unavailable"
+ * @returns {Promise<{from:number,to:number,kind:"road"|"straight"|"none",reason:string,points:number[][],distance:number}[]>}
+ *   reason: "routed" | "cached" | "jump" | "no-route" | "detour" | "unavailable" | "same" (kind "none": nothing to draw)
  */
 export async function routeGaps(stops, gaps, deps = {}) {
   const ctx = {
@@ -44,6 +44,7 @@ export async function routeGaps(stops, gaps, deps = {}) {
   // 1. jumps and cache hits
   const pending = [];
   gaps.forEach((g, i) => {
+    if (g.kind === "same") return settle(i, { ...straight(stops, g, "same"), kind: "none" });
     if (g.kind === "jump") return settle(i, straight(stops, g, "jump"));
     const hit = readCache(ctx, stops[g.from], stops[g.to]);
     if (hit) return settle(i, fromCache(stops, g, hit));

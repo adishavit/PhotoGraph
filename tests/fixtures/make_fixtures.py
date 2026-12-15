@@ -59,14 +59,39 @@ img.save(f"{FIX}/heic_nogps.heic", exif=exif())
 open(f"{FIX}/le_tokyo.jpg", "wb").write(little_endian_tokyo())
 
 os.makedirs(TRIP, exist_ok=True)
-for name, lat, lon, date, off in [
-    ("01_telaviv.jpg",      32.08530, 34.78180, "2026:12:10 08:00:00", "+02:00"),
-    ("02_telaviv_b.jpg",    32.08532, 34.78183, "2026:12:10 08:05:00", "+02:00"),   # same place: merges into one stop
-    ("03_latrun.jpg",       31.83810, 34.98100, "2026:12:10 08:40:00", "+02:00"),
-    ("04_jerusalem.jpg",    31.77670, 35.23450, "2026:12:10 09:30:00", "+02:00"),
-    ("05_deadsea.jpg",      31.20030, 35.36280, "2026:12:10 12:00:00", "+02:00"),
-    ("06_newyork.jpg",      40.71280, -74.00600, "2026:12:11 08:00:00", "-05:00"),  # flight: straight line
-    ("07_centralpark.jpg",  40.78120, -73.96650, "2026:12:11 10:00:00", "-05:00"),
-]:
-    img.save(f"{TRIP}/{name}", exif=exif(lat, lon, date, off))
-img.save(f"{TRIP}/08_no_location.jpg", exif=exif(date="2026:12:11 11:00:00", off="-05:00"))
+for f in os.listdir(TRIP):
+    if f.endswith(".jpg"): os.remove(os.path.join(TRIP, f))
+from PIL import ImageDraw, ImageFont
+
+def picture(label, hue):
+    """A 480x360 picture with a colour gradient and its label, so thumbnails are recognisable."""
+    im = Image.new("RGB", (480, 360))
+    px = im.load()
+    for y in range(360):
+        for x in range(480):
+            px[x, y] = ((hue * 37 + x // 3) % 256, (hue * 91 + y // 2) % 256, (hue * 53 + (x + y) // 5) % 256)
+    d = ImageDraw.Draw(im)
+    font = ImageFont.load_default(size=44)
+    d.rectangle([0, 270, 480, 360], fill=(0, 0, 0))
+    d.text((20, 290), label, fill=(255, 255, 255), font=font)
+    return im
+
+# A three-day sample trip. Day 1 ends with a photo at 01:30 (still day 1: days run 04:00-04:00) at the hotel where
+# day 2 starts (a "same" gap, and the night); day 3 starts after a flight (a straight jump).
+TRIP_PHOTOS = [
+    ("01_telaviv.jpg",       "Tel Aviv",      32.08530, 34.78180, "2026:12:10 08:00:00", "+02:00"),
+    ("02_telaviv_b.jpg",     "Tel Aviv 2",    32.08532, 34.78183, "2026:12:10 08:05:00", "+02:00"),   # merges into one stop
+    ("03_latrun.jpg",        "Latrun",        31.83810, 34.98100, "2026:12:10 08:40:00", "+02:00"),
+    ("04_westernwall.jpg",   "Western Wall",  31.77670, 35.23450, "2026:12:10 09:30:00", "+02:00"),
+    ("05_westernwall_b.jpg", "Western Wall 2", 31.77672, 35.23452, "2026:12:10 10:45:00", "+02:00"),
+    ("06_einbokek.jpg",      "Ein Bokek",     31.20030, 35.36280, "2026:12:10 17:00:00", "+02:00"),
+    ("07_einbokek_night.jpg", "Night swim",   31.20031, 35.36281, "2026:12:11 01:30:00", "+02:00"),
+    ("08_einbokek_morning.jpg", "Morning",    31.20030, 35.36279, "2026:12:11 07:30:00", "+02:00"),
+    ("09_masada.jpg",        "Masada",        31.31560, 35.35360, "2026:12:11 09:00:00", "+02:00"),
+    ("10_eingedi.jpg",       "Ein Gedi",      31.46140, 35.38750, "2026:12:11 13:00:00", "+02:00"),
+    ("11_brooklynbridge.jpg", "Brooklyn Br.", 40.70610, -73.99690, "2026:12:12 10:00:00", "-05:00"),  # after a flight
+    ("12_centralpark.jpg",   "Central Park",  40.78120, -73.96650, "2026:12:12 14:00:00", "-05:00"),
+]
+for k, (name, label, lat, lon, date, off) in enumerate(TRIP_PHOTOS):
+    picture(label, k).save(f"{TRIP}/{name}", exif=exif(lat, lon, date, off), quality=80)
+picture("No location", 99).save(f"{TRIP}/13_no_location.jpg", exif=exif(date="2026:12:12 15:00:00", off="-05:00"), quality=80)

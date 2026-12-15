@@ -119,45 +119,69 @@ export function createMap(el, log = () => {}) {
   return { map, tripLayer };
 }
 
-const COLORS = { road: "#0a66d8", casing: "#ffffff", straight: "#5b6b7f", start: "#1a9e4b", end: "#d93025", stop: "#1d1d1f" };
+export const prefersDark = () => !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+const reducedMotion = () => !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 /**
- * Draws stops and segments.
+ * Draws the trip: segments and stops coloured by day. With a selected day, other days fade and the selected day's
+ * stops show their first photo's thumbnail (or their number) as markers.
  * @param {{map:L.Map, tripLayer:L.LayerGroup}} m
- * @param {{lat:number,lon:number,photos?:{name:string,wallClock:string|null}[]}[]} stops
- * @param {{kind:string,points:number[][]}[]} segments
+ * @param {object} v
+ * @param {{days:object[], stops:object[], segments:object[]}} v.trip
+ * @param {number|null} v.selectedDay
+ * @param {(day:number)=>string} v.color
+ * @param {(i:number)=>HTMLElement} v.popup   popup content for stop i
+ * @param {(i:number)=>void} [v.onStop]
+ * @returns {L.Layer[]} the marker per stop index
  */
-export function drawTrip({ map, tripLayer }, stops, segments, { fit = true } = {}) {
+export function drawTrip(m, v) {
+  const { map, tripLayer } = m;
+  const { trip, selectedDay: sel, color, popup } = v;
   tripLayer.clearLayers();
-  const all = [];
-  for (const seg of segments) {
+  const faded = d => sel !== null && sel !== undefined && d !== sel;
+  // faded days first, so the selected day is drawn on top
+  const order = trip.segments.map((s, i) => i).sort((a, b) => faded(trip.stops[trip.segments[b].to].day) - faded(trip.stops[trip.segments[a].to].day));
+  for (const k of order) {
+    const seg = trip.segments[k], d = trip.stops[seg.to].day;
+    if (seg.kind === "none") continue;
+    const f = faded(d), c = color(d);
     if (seg.kind === "road") {
-      L.polyline(seg.points, { color: COLORS.casing, weight: 8, opacity: 0.9, lineCap: "round", lineJoin: "round", interactive: false }).addTo(tripLayer);
-      L.polyline(seg.points, { color: COLORS.road, weight: 4, opacity: 0.95, lineCap: "round", lineJoin: "round", interactive: false }).addTo(tripLayer);
+      if (!f) L.polyline(seg.points, { color: "#ffffff", weight: 8, opacity: 0.9, lineCap: "round", lineJoin: "round", interactive: false }).addTo(tripLayer);
+      L.polyline(seg.points, { color: c, weight: f ? 3 : 4.5, opacity: f ? 0.3 : 1, lineCap: "round", lineJoin: "round", interactive: false }).addTo(tripLayer);
     } else {
-      L.polyline(seg.points, { color: COLORS.straight, weight: 3, opacity: 0.9, dashArray: "6 8", interactive: false }).addTo(tripLayer);
+      L.polyline(seg.points, { color: c, weight: f ? 2 : 3, opacity: f ? 0.3 : 0.95, dashArray: "6 8", interactive: false }).addTo(tripLayer);
     }
-    all.push(...seg.points);
   }
-  stops.forEach((s, i) => {
-    const first = i === 0, last = i === stops.length - 1;
-    const color = first ? COLORS.start : last ? COLORS.end : COLORS.stop;
-    const mk = L.circleMarker([s.lat, s.lon], {
-      radius: first || last ? 8 : 5, color: first || last ? "#ffffff" : color, weight: 2,
-      fillColor: first || last ? color : "#ffffff", fillOpacity: 1,
-    }).addTo(tripLayer);
-    mk.bindPopup(popupHtml(s, i, stops.length));
-    all.push([s.lat, s.lon]);
+  const markers = [];
+  trip.stops.forEach((s, i) => {
+    const d = s.day, day = trip.days[d], c = color(d), ll = [s.lat, s.lon];
+    let mk;
+    if (faded(d)) {
+      mk = L.circleMarker(ll, { radius: 3.5, color: c, weight: 1, opacity: 0.5, fillColor: c, fillOpacity: 0.35 });
+    } else if (sel !== null && sel !== undefined) {
+      const n = i - day.firstStop + 1, thumb = s.photos?.find(p => p.thumb)?.thumb;
+      const html = thumb
+        ? `<div class="mk-thumb" style="--c:${c}"><img src="${thumb}" alt=""><b>${n}</b></div>`
+        : `<div class="mk-num" style="--c:${c}">${n}</div>`;
+      mk = L.marker(ll, { icon: L.divIcon({ className: "mk", html, iconSize: thumb ? [46, 46] : [26, 26] }), riseOnHover: true, zIndexOffset: 1000 });
+    } else if (i === day.firstStop) {
+      mk = L.marker(ll, { icon: L.divIcon({ className: "mk", html: `<div class="mk-num" style="--c:${c}">${d + 1}</div>`, iconSize: [26, 26] }), zIndexOffset: 500,
+        title: `Day ${d + 1}` });
+    } else {
+      mk = L.circleMarker(ll, { radius: 5, color: "#ffffff", weight: 2, fillColor: c, fillOpacity: 1 });
+    }
+    mk.bindPopup(() => popup(i), { maxWidth: 300, minWidth: 220, autoPanPadding: [20, 20] });
+    if (v.onStop) mk.on("click", () => v.onStop(i));
+    mk.addTo(tripLayer);
+    markers[i] = mk;
   });
-  if (fit && all.length) map.fitBounds(L.latLngBounds(all), { padding: [36, 36], maxZoom: 16 });
+  return markers;
 }
 
-const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-
-function popupHtml(stop, i, n) {
-  const title = i === 0 ? "Start" : i === n - 1 ? "End" : `Stop ${i + 1}`;
-  const photos = stop.photos || [];
-  const lines = photos.slice(0, 8).map(p => `${escHtml(p.name)}${p.wallClock ? " · " + escHtml(p.wallClock.replace("T", " ").slice(0, 16)) : ""}`);
-  if (photos.length > 8) lines.push(`… and ${photos.length - 8} more`);
-  return `<b>${title}</b>${photos.length ? ` · ${photos.length} photo${photos.length > 1 ? "s" : ""}<br>` + lines.join("<br>") : ""}`;
+/** Moves the map to show these points: animated unless the user prefers reduced motion. */
+export function fitPoints({ map }, points, animate = true) {
+  if (!points.length) return;
+  const b = L.latLngBounds(points), opts = { padding: [40, 40], maxZoom: 16 };
+  if (animate && !reducedMotion()) map.flyToBounds(b, { ...opts, duration: 0.8 });
+  else map.fitBounds(b, opts);
 }

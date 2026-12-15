@@ -37,12 +37,15 @@
   <details id="diag" class="tiny">
     <summary class="mut">About · diagnostics</summary>
     <p class="mut">Photos are read on this device and never uploaded. Only coordinates are sent: to the routing service
-      (router.project-osrm.org) to find roads between stops, and as map tile requests. Blue lines follow roads;
-      dashed lines are straight, where no believable road route exists (flights, ferries) or routing failed.</p>
+      (router.project-osrm.org) to find roads between places, to OpenStreetMap's Nominatim
+      (nominatim.openstreetmap.org) for place names, and as map tile requests. Each day has its own colour; solid lines
+      follow roads, dashed lines are straight where no believable road route exists (flights, ferries) or routing
+      failed. A day runs from 04:00 to 04:00 local time.</p>
     <pre id="log"></pre>
   </details>
 </header>
 <main id="map" aria-label="Trip map"></main>
+<section id="days" aria-label="Trip days" hidden></section>
 
 <script src="vendor/leaflet-1.9.4/leaflet.js"></script>
 <script type="module" src="js/main.js"></script>

@@ -1,36 +1,45 @@
 # PhotoGraph
 
-Rebuilds the route of a trip from the location and time stored in your photos, and draws it on a map along roads.
-A keepsake of where you went: no account, no upload.
+Rebuilds a trip from the location and time stored in your photos: day by day, the places you stopped at, what you
+photographed there, and the roads between them. A keepsake of where you went: no account, no upload.
 
 **Live:** https://videocortex.io/PhotoGraph/
 
 ## Using it
 
 1. **Choose photos** (on a phone: from the photo library). Photos need a location, so location must have been on in the camera.
-2. The trip appears: photos taken at about the same place become one stop (start green, end red); stops are joined
-   along roads (blue). A dashed line is a straight jump: where driving is implausible (a flight), there is no road
-   route, or the routing service was unavailable. The status line says which.
-3. Optional **time filter**: keep only photos taken between two times, local to where each photo was taken.
-4. **Share link** (the whole trip is in the link; nothing stored on a server), **GPX** (a waypoint per photo and the
-   route as a track), **Google Maps** (driving directions through up to 9 stops; Google re-routes between them).
+2. The trip appears, split into **days** (a day runs 04:00–04:00 local time, so a late night stays with its day),
+   each in its own colour. Photos taken at about the same place become one **place**, named from OpenStreetMap
+   (e.g. "Western Wall · Jerusalem"). Places are joined along roads; a dashed line is a straight jump where driving
+   is implausible (a flight), there is no road route, or the routing service was unavailable.
+3. The **days panel**: one card per day (date, from → to, places, km, hours, where you spent the night, thumbnails).
+   Pick a day to see only it: its places in order with the photos taken at each and the distance between them;
+   the map shows the photos themselves as markers. Tap a thumbnail to view the photos full size.
+4. Optional **time filter**: keep only photos taken between two times, local to where each photo was taken.
+5. **Share link** (the trip, its days and place names are in the link; nothing stored on a server; photos are not
+   included), **GPX** (a waypoint per photo, one track per day), **Google Maps** (driving directions through up to 9
+   places of the selected day, or of the trip; Google re-routes between them).
 
 Links from the previous version (`#r=…`) still open.
 
 ## Privacy
 
-Photos are read in the browser and never leave the device. Only coordinates are sent: stop positions to the routing
-service, and map tile requests to the tile server. A shared link or GPX file contains exact locations.
+Photos are read in the browser and never leave the device. Only coordinates are sent: place positions to the routing
+service and to the place-name service, and map tile requests to the tile server. A shared link or GPX file contains
+exact locations.
 
 ## How it works
 
 | Step | Module |
 | --- | --- |
 | Read GPS and capture time from EXIF (JPEG, HEIC) | `js/exif.js` |
-| Filter by time, order, group into stops, spot jumps | `js/trip.js` |
+| Filter by time, order, group into places and days, spot jumps | `js/trip.js` |
 | Road geometry per gap, cached in the browser | `js/route.js` |
+| Place names, cached in the browser | `js/places.js` |
+| Day summaries, colours, formatting | `js/days.js` |
 | Share link, GPX, Google Maps | `js/share.js` |
 | Map and drawing | `js/map.js` |
+| Days panel, thumbnails, photo viewer | `js/panel.js`, `js/thumbs.js`, `js/lightbox.js` |
 | UI | `js/main.js`, `index.html`, `css/app.css` |
 
 - **Times.** Photos are ordered by absolute time, using the EXIF time-zone offset when present (iPhone writes it).
@@ -40,6 +49,14 @@ service, and map tile requests to the tile server. A shared link or GPX file con
   than both 3× the straight line and the straight line plus 3 km, is drawn straight; it does not affect the other gaps. A gap longer
   than 30 km covered faster than 300 km/h is treated as a flight and never routed. Results are cached per gap in
   `localStorage`.
+- **Days.** A photo's day is its local date, shifted so that 00:00–04:00 belongs to the day before. Days never go
+  backwards (flying west across midnight). The night is the place where the day ended, if the next day starts within
+  2 km of it. Day colours are a fixed 8-colour categorical palette checked for colour-vision deficiency, light and
+  dark; from day 9 colours repeat (the day number tells them apart).
+- **Place names.** Reverse geocoding with OpenStreetMap's [Nominatim](https://nominatim.org), following its
+  [usage policy](https://operations.osmfoundation.org/policies/nominatim/): at most one request per second, only
+  after photos are chosen, each position asked once per trip, results cached in `localStorage`, in the browser's
+  language. A place is named after its feature (a museum, a beach) or, when that is unnamed, its road or village.
 - **Map.** OpenStreetMap data as vector tiles from [OpenFreeMap](https://openfreemap.org), drawn by MapLibre GL in
   Leaflet with a muted palette (CARTO Voyager colours), so the route stands out. Falls back to standard OSM tiles if
   the vector map can't load. The approach follows Pluribus ([adishavit/pages](https://github.com/adishavit/pages)).
@@ -64,5 +81,10 @@ to a web page (used to confirm that iPhone keeps both).
 ## Known limits
 
 - Travel is assumed to be by car; walks and ferries get road routes where one exists.
-- Depends on free public services (OSRM demo server, OpenFreeMap) with fair-use limits and no uptime guarantee.
+- A place whose nearest road is on the far side (a hilltop, e.g. Masada) can get an implausibly long road route; it
+  is then drawn straight.
+- Place names are roughly right: the nearest named object, a road, or a regional council rather than a village.
+- Map labels are in the local language.
+- Depends on free public services (OSRM demo server, Nominatim, OpenFreeMap) with fair-use limits and no uptime
+  guarantee. Nominatim allows moderate use only: a heavy user would need their own geocoder.
 - Android is untested.
