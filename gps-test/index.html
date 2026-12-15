@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoGraph — photo GPS test</title>
+<style>
+  :root { --bg:#f5f5f7; --fg:#1d1d1f; --mut:#6e6e73; --card:#fff; --line:#d2d2d7; --ok:#1a7f37; --bad:#c62828; --warn:#a15c00; --blue:#0a66d8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1d1d1f; --fg:#f5f5f7; --mut:#a1a1a6; --card:#2c2c2e; --line:#3a3a3c; --ok:#4cc26a; --bad:#ff6b6b; --warn:#ffb74d; --blue:#4c9bff; }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  h1 { font-size:20px; margin:0 0 4px }
+  h2 { font-size:16px; margin:20px 0 8px }
+  p, li { margin:6px 0 }
+  .mut { color:var(--mut); font-size:13px }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin:12px 0 }
+  .pick { display:flex; flex-direction:column; gap:8px }
+  .pick label { display:block; padding:12px 14px; border-radius:10px; background:var(--blue); color:#fff; font-weight:600; text-align:center; cursor:pointer }
+  .pick label small { display:block; font-weight:400; opacity:.85; font-size:12px }
+  .pick input { position:absolute; width:1px; height:1px; opacity:0 }
+  button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer }
+  .ok { color:var(--ok); font-weight:600 }
+  .bad { color:var(--bad); font-weight:600 }
+  .warn { color:var(--warn); font-weight:600 }
+  .file { border-top:1px solid var(--line); padding:8px 0; font-size:13px; overflow-wrap:anywhere }
+  .file:first-of-type { border-top:none }
+  .file b { font-size:14px }
+  .kv { display:grid; grid-template-columns:max-content 1fr; gap:2px 10px; margin-top:4px }
+  .kv dt { color:var(--mut) }
+  .kv dd { margin:0 }
+  textarea { width:100%; min-height:180px; font:12px/1.4 ui-monospace,Menlo,Consolas,monospace; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center }
+</style>
+</head>
+<body>
+<h1>Photo GPS test</h1>
+<p class="mut">Checks whether this browser passes photo location and time data to a web page. Photos stay on this device: nothing is uploaded, and the page makes no network requests.</p>
+
+<div class="card">
+  <h2 style="margin-top:0">Pick photos that you know have a location</h2>
+  <div class="pick">
+    <label for="pickImage">1 · Photos (standard picker)<small>accept="image/*"</small></label>
+    <input id="pickImage" type="file" multiple accept="image/*" data-method="1 standard (accept=image/*)">
+    <label for="pickHeic">2 · Photos, original formats<small>accept="image/jpeg,image/heic,image/heif"</small></label>
+    <input id="pickHeic" type="file" multiple accept="image/jpeg,image/heic,image/heif" data-method="2 originals (accept=jpeg,heic,heif)">
+    <label for="pickAny">3 · Any file (Files app / file manager)<small>no accept filter</small></label>
+    <input id="pickAny" type="file" multiple data-method="3 any file (no accept)">
+  </div>
+  <details style="margin-top:10px"><summary>What to try</summary>
+    <ul class="mut">
+      <li><b>iPhone:</b> try buttons 1 and 2 with “Photo Library”. Then use button 3 → “Choose File” → Files app, with photos saved there first (Photos → Share → Options → turn on “Location” → “Save to Files”).</li>
+      <li><b>Android:</b> try buttons 1 and 2 (photo picker or gallery), then button 3 (Files / file manager).</li>
+      <li>Use the same 3–5 photos each time, so the results can be compared.</li>
+    </ul>
+  </details>
+</div>
+
+<div id="batches"></div>
+
+<div class="card">
+  <h2 style="margin-top:0">Report</h2>
+  <p class="mut">Coordinates in the report are rounded to about 1 km. Copy it and paste it back into the chat.</p>
+  <div class="row"><button id="copy" type="button">Copy report</button><button id="clear" type="button">Clear results</button><span id="copyMsg" class="mut" role="status"></span></div>
+  <textarea id="report" readonly aria-label="Report text"></textarea>
+</div>
+
+<script src="vendor/exifr-7.1.3-full.umd.js"></script>
+<script>
+"use strict";
+const batches = [];          // {method, results:[...]}
+const $ = id => document.getElementById(id);
+
+// ---- environment ----
+function environment() {
+  const standalone = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+  return [
+    "User agent: " + navigator.userAgent,
+    "Platform: " + (navigator.userAgentData?.platform || navigator.platform || "?") + (standalone ? " · home-screen app" : " · browser tab"),
+    "exifr loaded: " + (typeof exifr !== "undefined" ? "yes" : "NO"),
+  ];
+}
+
+// ---- built-in reader, independent of exifr ----
+// Finds the EXIF block by its "Exif\0\0" prefix, which JPEG (APP1) and HEIC (Exif item) both use, so it does not
+// depend on the HEIC container layout (exifr 7.1.3 ignores the iloc base_offset that some HEIC writers use).
+// Reads up to 64 MB; validates the TIFF header after each candidate so a stray byte pattern isn't mistaken for EXIF.
+// Returns presence flags, and decodes GPS latitude/longitude, DateTimeOriginal and OffsetTimeOriginal.
+async function rawExifCheck(file) {
+  const buf = new Uint8Array(await file.slice(0, 64 * 1024 * 1024).arrayBuffer());
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  for (let i = 0; i + 14 <= buf.length; i++) {
+    if (buf[i] !== 0x45 || buf[i+1] !== 0x78 || buf[i+2] !== 0x69 || buf[i+3] !== 0x66 || buf[i+4] !== 0 || buf[i+5] !== 0) continue;
+    const t = i + 6;
+    const order = String.fromCharCode(buf[t], buf[t+1]);
+    if (order !== "II" && order !== "MM") continue;
+    const le = order === "II";
+    try {
+      if (dv.getUint16(t + 2, le) !== 42) continue;
+      const ifd = off => {   // tag -> entry position, for the IFD at TIFF offset `off`
+        const p = t + off, n = dv.getUint16(p, le), m = new Map();
+        if (n === 0 || n > 500) throw new Error("bad IFD");
+        for (let k = 0; k < n; k++) { const e = p + 2 + 12 * k; m.set(dv.getUint16(e, le), e); }
+        return m;
+      };
+      const valuePos = (e, bytes) => bytes <= 4 ? e + 8 : t + dv.getUint32(e + 8, le);
+      const ascii = e => {   // type 2
+        if (!e || dv.getUint16(e + 2, le) !== 2) return null;
+        const count = dv.getUint32(e + 4, le), p = valuePos(e, count);
+        let s = ""; for (let k = 0; k < count && buf[p + k]; k++) s += String.fromCharCode(buf[p + k]);
+        return s.trim() || null;
+      };
+      const dms = e => {     // type 5 (RATIONAL), 3 values: degrees, minutes, seconds
+        if (!e || dv.getUint16(e + 2, le) !== 5 || dv.getUint32(e + 4, le) < 3) return null;
+        const p = valuePos(e, 24), v = [];
+        for (let k = 0; k < 3; k++) { const num = dv.getUint32(p + 8 * k, le), den = dv.getUint32(p + 8 * k + 4, le); v.push(den ? num / den : NaN); }
+        const deg = v[0] + v[1] / 60 + v[2] / 3600;
+        return Number.isFinite(deg) ? deg : null;
+      };
+      const ifd0 = ifd(dv.getUint32(t + 4, le));
+      const out = { exif: true, gpsIfd: false, gpsLat: false };
+      if (ifd0.has(0x8769)) {   // Exif IFD
+        const ex = ifd(dv.getUint32(ifd0.get(0x8769) + 8, le));
+        out.taken = ascii(ex.get(0x9003));    // DateTimeOriginal
+        out.offset = ascii(ex.get(0x9011));   // OffsetTimeOriginal
+      }
+      if (ifd0.has(0x8825)) {   // GPS IFD
+        out.gpsIfd = true;
+        const g = ifd(dv.getUint32(ifd0.get(0x8825) + 8, le));
+        out.gpsLat = g.has(0x0002) && g.has(0x0004);
+        const lat = dms(g.get(0x0002)), lon = dms(g.get(0x0004));
+        const latRef = ascii(g.get(0x0001)), lonRef = ascii(g.get(0x0003));
+        if (lat !== null && lon !== null) {
+          out.lat = latRef === "S" ? -lat : lat;
+          out.lon = lonRef === "W" ? -lon : lon;
+        }
+      }
+      return out;
+    } catch (_) { continue; }   // out of bounds or malformed: not a usable EXIF block, keep looking
+  }
+  return { exif: false, gpsIfd: false, gpsLat: false };
+}
+
+// ---- exifr: coordinates and raw date strings ----
+async function exifrCheck(file) {
+  if (typeof exifr === "undefined") return { error: "exifr not loaded" };
+  const out = {};
+  try {
+    const gps = await exifr.gps(file);
+    if (gps && Number.isFinite(gps.latitude) && Number.isFinite(gps.longitude)) { out.lat = gps.latitude; out.lon = gps.longitude; }
+  } catch (e) { out.gpsError = e.message || String(e); }
+  try {
+    const t = await exifr.parse(file, {
+      reviveValues: false,   // keep dates as the camera wrote them ("YYYY:MM:DD HH:MM:SS")
+      pick: ["Make", "Model", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "OffsetTime", "GPSDateStamp", "GPSTimeStamp"],
+    });
+    if (t) Object.assign(out, t);
+  } catch (e) { out.parseError = e.message || String(e); }
+  return out;
+}
+
+async function analyse(file) {
+  const r = { name: file.name, type: file.type || "(none)", size: file.size, modified: file.lastModified };
+  try { r.raw = await rawExifCheck(file); } catch (e) { r.rawError = e.message || String(e); }
+  r.x = await exifrCheck(file);
+  const hasCoords = Number.isFinite(r.x.lat) || Number.isFinite(r.raw?.lat);
+  r.verdict = hasCoords ? "gps" : (r.raw?.exif || r.x.DateTimeOriginal || r.x.Make) ? "exif-no-gps" : "no-exif";
+  // both readers found coordinates but disagree (> ~10 m): worth knowing before trusting either
+  r.mismatch = Number.isFinite(r.x.lat) && Number.isFinite(r.raw?.lat) &&
+               (Math.abs(r.x.lat - r.raw.lat) > 1e-4 || Math.abs(r.x.lon - r.raw.lon) > 1e-4);
+  return r;
+}
+
+// ---- formatting ----
+const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+const fmtTime = ms => { try { return new Date(ms).toISOString().replace("T", " ").slice(0, 19) + "Z"; } catch (_) { return "?"; } };
+const yn = v => v ? "yes" : "no";
+const coordText = (o, dp) => o && Number.isFinite(o.lat) ? `${o.lat.toFixed(dp)},${o.lon.toFixed(dp)}` : "none";
+const rawTakenText = raw => raw?.taken ? raw.taken + (raw.offset ? " " + raw.offset : " (no time zone)") : "none";
+function takenText(x) {
+  const d = x.DateTimeOriginal || x.CreateDate;
+  if (!d) return "none";
+  return d + (x.OffsetTimeOriginal || x.OffsetTime ? " " + (x.OffsetTimeOriginal || x.OffsetTime) : " (no time zone)");
+}
+const verdictText = { "gps": "Location found", "exif-no-gps": "EXIF but NO location", "no-exif": "No EXIF data at all" };
+const verdictClass = { "gps": "ok", "exif-no-gps": "bad", "no-exif": "bad" };
+
+function summarise(results) {
+  const c = { gps: 0, "exif-no-gps": 0, "no-exif": 0 };
+  for (const r of results) c[r.verdict]++;
+  return c;
+}
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function renderBatch(b, idx) {
+  const c = summarise(b.results);
+  const card = el("div", { class: "card" });
+  card.append(el("h2", { style: "margin-top:0" }, `Pick ${idx + 1} · method ${b.method}`));
+  const sum = el("p");
+  sum.append(el("span", { class: c.gps ? "ok" : "bad" }, `${c.gps} of ${b.results.length} with location`),
+             ` · EXIF without location: ${c["exif-no-gps"]} · no EXIF: ${c["no-exif"]}`);
+  card.append(sum);
+  for (const r of b.results) {
+    const f = el("div", { class: "file" });
+    f.append(el("b", {}, r.name), " ", el("span", { class: verdictClass[r.verdict] }, verdictText[r.verdict]));
+    const dl = el("dl", { class: "kv" });
+    const add = (k, v) => { dl.append(el("dt", {}, k), el("dd", {}, v)); };
+    add("Type / size", `${r.type} · ${fmtSize(r.size)}`);
+    add("File modified", fmtTime(r.modified));
+    add("Raw EXIF", r.raw ? `EXIF ${yn(r.raw.exif)} · GPS block ${yn(r.raw.gpsIfd)} · lat/lon tags ${yn(r.raw.gpsLat)}` : "error: " + r.rawError);
+    add("Location, built-in", coordText(r.raw, 5));
+    add("Location, exifr", coordText(r.x, 5));
+    if (r.mismatch) add("Warning", "the two readers disagree on the location");
+    add("Taken, built-in", rawTakenText(r.raw));
+    add("Taken, exifr", takenText(r.x));
+    if (r.x.Make || r.x.Model) add("Camera", [r.x.Make, r.x.Model].filter(Boolean).join(" "));
+    const errs = [r.x.error, r.x.gpsError, r.x.parseError].filter(Boolean);
+    if (errs.length) add("Errors", errs.join(" · "));
+    f.append(dl);
+    card.append(f);
+  }
+  return card;
+}
+
+function reportText() {
+  const lines = ["PhotoGraph GPS test report", "Generated: " + new Date().toISOString(), ...environment(), ""];
+  batches.forEach((b, i) => {
+    const c = summarise(b.results);
+    lines.push(`Pick ${i + 1} · method ${b.method} · ${b.results.length} files`);
+    lines.push(`  with location ${c.gps} · EXIF without location ${c["exif-no-gps"]} · no EXIF ${c["no-exif"]}`);
+    b.results.forEach((r, j) => {
+      const raw = r.raw ? `exif=${yn(r.raw.exif)} gpsBlock=${yn(r.raw.gpsIfd)} latLonTags=${yn(r.raw.gpsLat)}` : "raw error: " + r.rawError;
+      const errs = [r.x.error, r.x.gpsError, r.x.parseError].filter(Boolean);
+      lines.push(`  ${j + 1}. ${r.name} | ${r.type} | ${fmtSize(r.size)} | modified ${fmtTime(r.modified)} | ${raw} | built-in: coords ${coordText(r.raw, 2)} taken ${rawTakenText(r.raw)} | exifr: coords ${coordText(r.x, 2)} taken ${takenText(r.x)}` +
+                 (r.mismatch ? " | READERS DISAGREE" : "") +
+                 (r.x.Make || r.x.Model ? ` | ${[r.x.Make, r.x.Model].filter(Boolean).join(" ")}` : "") +
+                 (errs.length ? ` | errors: ${errs.join("; ")}` : ""));
+    });
+    lines.push("");
+  });
+  if (!batches.length) lines.push("(no photos picked yet)");
+  return lines.join("\n");
+}
+
+function renderAll() {
+  const host = $("batches");
+  host.replaceChildren(...batches.map(renderBatch));
+  $("report").value = reportText();
+}
+
+async function onPick(ev) {
+  const input = ev.target, files = [...(input.files || [])];
+  if (!files.length) return;
+  const b = { method: input.dataset.method, results: [] };
+  batches.push(b);
+  const status = el("div", { class: "card mut", role: "status" }, `Reading ${files.length} file(s)…`);
+  $("batches").append(status);
+  for (const f of files) {
+    try { b.results.push(await analyse(f)); }
+    catch (e) { b.results.push({ name: f.name, type: f.type || "(none)", size: f.size, modified: f.lastModified, raw: null, rawError: e.message, x: { error: e.message || String(e) }, verdict: "no-exif" }); }
+  }
+  input.value = "";   // allow picking the same files again with another method
+  renderAll();
+}
+
+for (const id of ["pickImage", "pickHeic", "pickAny"]) $(id).addEventListener("change", onPick);
+$("clear").addEventListener("click", () => { batches.length = 0; $("copyMsg").textContent = ""; renderAll(); });
+$("copy").addEventListener("click", async () => {
+  const text = reportText();
+  try { await navigator.clipboard.writeText(text); $("copyMsg").textContent = "Copied."; }
+  catch (_) { const t = $("report"); t.focus(); t.select(); $("copyMsg").textContent = "Copy blocked: the text is selected, copy it manually."; }
+});
+renderAll();
+if (typeof exifr === "undefined") $("batches").append(el("div", { class: "card bad" }, "The EXIF library failed to load. Results will rely on the raw check only."));
+</script>
+</body>
+</html>
