@@ -1,5 +1,5 @@
 // PhotoGraph: rebuilds a trip from the location and time stored in photos, day by day, on a map.
-import { readExif, photoTime } from "./exif.js";
+import { readBatch } from "./import.js";
 import { filterByTime, buildTrip } from "./trip.js";
 import { routeGaps } from "./route.js";
 import { lookupPlaces } from "./places.js";
@@ -13,6 +13,8 @@ import { versionLabel, parseDocumentLastModified, deployedTime, isNewer } from "
 
 const $ = id => document.getElementById(id);
 const ui = {
+  addBtn: $("addBtn"), chooseBtn: $("chooseBtn"), pickerTip: $("pickerTip"), importing: $("importing"),
+  importStatus: $("importStatus"), importProgress: $("importProgress"), cancelImport: $("cancelImport"),
   fileInput: $("fileInput"), shareBtn: $("shareBtn"), gpxBtn: $("gpxBtn"), gmapsBtn: $("gmapsBtn"), clearBtn: $("clearBtn"),
   startTime: $("startTime"), endTime: $("endTime"), filterReset: $("filterReset"), filterState: $("filterState"),
   progress: $("progress"), status: $("status"), stats: $("stats"), errorBox: $("errorBox"), log: $("log"), days: $("days"),
@@ -35,14 +37,14 @@ window.addEventListener("unhandledrejection", e => showError(e.reason?.message |
 // ---- state ----
 const state = {
   photos: [],          // photos with a location: {id, name, file, lat, lon, alt, time, wallClock, timeSource, thumb?}
-  counts: null,        // {picked, noLocation, unreadable}
+  counts: null,        // {picked, noLocation, unreadable, duplicates}
   trip: null,          // {days, stops, gaps, segments, shared, legacy}
   places: [],          // place per stop index (null: unknown)
   selectedDay: null,   // null: all days
   routing: false,
   generation: 0,       // bumps on every new trip, so slower work for an older trip can't overwrite a newer one
   cuts: new Set(),     // removed routes, as "photoId>photoId": the last photo of a stop > the first photo of the next
-  history: [],         // undo: {photos, cuts} before each edit
+  history: [],         // undo: {photos, counts, cuts} before each edit
   selecting: false,    // select mode: tap places or drag a box over them, then delete their photos
   selection: new Set(),// stop indices picked in select mode
 };
@@ -53,52 +55,119 @@ const color = d => dayColor(d, dark);
 let markers = [];
 
 // ---- reading photos ----
-// After OK in the picker, the phone prepares the photos (iOS converts HEIC to JPEG, or fetches them from iCloud) before
-// the page gets any: that can take a minute with no sign in the picker, so the page says it is waiting.
-let beforePick = null;   // status to restore if the picker is cancelled
-ui.fileInput.addEventListener("click", () => {
-  beforePick = { text: ui.status.textContent, busy: !ui.progress.hidden };
-  setStatus("Waiting for the photos… after OK, the phone can take a minute to prepare them.");
-  ui.progress.removeAttribute("value");   // indeterminate
-  ui.progress.hidden = false;
+// WebKit prepares every file before dismissing its picker. There is no web event for the tap on Done.
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let picking = null, reading = null;
+ui.chooseBtn.addEventListener("click", () => { picking = null; });
+ui.addBtn.addEventListener("click", () => {
+  picking = { add: true };
+  ui.fileInput.click();
 });
-function restoreAfterPick() {
-  if (!beforePick) return;
-  setStatus(beforePick.text, 0);
-  ui.progress.hidden = !beforePick.busy;
-  beforePick = null;
+ui.fileInput.addEventListener("click", () => {
+  picking = { add: !!picking?.add, start: performance.now() };
+  ui.importing.hidden = false;
+  ui.cancelImport.hidden = true;
+  ui.importProgress.removeAttribute("value");
+  ui.importStatus.textContent = "Waiting for photos…";
+});
+function finishImport() {
+  picking = null;
+  reading = null;
+  ui.importing.hidden = true;
+  ui.addBtn.disabled = ui.fileInput.disabled = false;
 }
-ui.fileInput.addEventListener("cancel", restoreAfterPick);
-ui.fileInput.addEventListener("change", async () => {
-  const files = [...(ui.fileInput.files || [])];
+function cancelImport() {
+  reading?.abort();
+  finishImport();
+}
+ui.fileInput.addEventListener("cancel", cancelImport);
+ui.cancelImport.addEventListener("click", cancelImport);
+ui.fileInput.addEventListener("change", () => {
+  const files = [...ui.fileInput.files];
   ui.fileInput.value = "";   // the same photos can be picked again
-  if (!files.length) { restoreAfterPick(); return; }
-  beforePick = null;
-  const gen = ++state.generation;
+  const pick = picking;
+  picking = null;
+  if (!files.length) { cancelImport(); return; }
+  if (pick?.start != null) log(`picker: ${files.length} files in ${((performance.now() - pick.start) / 1000).toFixed(1)} s including selection`);
+  importPhotos(files, pick?.add);
+});
+ui.fileInput.dataset.ready = "true";
+
+// A drop from Photos or Files bypasses the web file picker entirely.
+window.addEventListener("dragover", e => {
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = reading ? "none" : "copy";
+  document.body.classList.toggle("dropping", !reading);
+});
+window.addEventListener("dragleave", e => {
+  if (!e.relatedTarget) document.body.classList.remove("dropping");
+});
+window.addEventListener("drop", e => {
+  document.body.classList.remove("dropping");
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  if (reading) return;
+  const files = [...e.dataTransfer.files].filter(f => f.type.startsWith("image/") || /\.(heic|heif|jpe?g)$/i.test(f.name));
+  if (files.length) importPhotos(files, true);
+  else showError("No photo files received. Try Choose photos.");
+});
+
+async function importPhotos(files, add) {
+  const append = add && !!state.counts;
+  const start = performance.now();
+  const controller = new AbortController();
+  reading = controller;
   hideError();
-  setBusy(true);
-  const photos = [], counts = { picked: files.length, noLocation: 0, unreadable: 0 };
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    setStatus(`Reading photo ${i + 1} of ${files.length}…`, (i / files.length) * 100);
-    try {
-      const ex = await readExif(f);
-      if (ex.lat === null) { counts.noLocation++; continue; }
-      const t = photoTime(ex, f.lastModified);
-      photos.push({ id: nextPhotoId++, name: f.name, file: f, lat: ex.lat, lon: ex.lon, alt: ex.alt, time: t.time, wallClock: t.wallClock, timeSource: t.source });
-    } catch (e) { counts.unreadable++; log(`${f.name}: ${e.message}`); }
+  ui.addBtn.disabled = ui.fileInput.disabled = true;
+  ui.importing.hidden = ui.cancelImport.hidden = false;
+  ui.importProgress.max = files.length;
+  let batch;
+  try {
+    batch = await readBatch(files, {
+      existing: append ? state.photos : [],
+      signal: controller.signal,
+      progress(i, total) {
+        ui.importStatus.textContent = `Reading photo ${i + 1} of ${total}…`;
+        ui.importProgress.value = i;
+      },
+      onError: (f, e) => log(`${f.name}: ${e.message}`),
+    });
+  } catch (e) {
+    if (!controller.signal.aborted) showError(e.message);
+    return;
+  } finally {
+    if (reading === controller) finishImport();
   }
-  if (gen !== state.generation) return;
-  log(`read ${files.length} files: ${photos.length} with location, ${counts.noLocation} without, ${counts.unreadable} unreadable`);
+  const { photos, counts } = batch;
+  log(`read ${files.length} files in ${Math.round(performance.now() - start)} ms: ${photos.length} new with location, ${counts.duplicates} duplicates, ${counts.noLocation} without, ${counts.unreadable} unreadable`);
   const noTz = photos.filter(p => p.timeSource !== "exif").length;
   if (noTz) log(`${noTz} photo(s) without a time zone in EXIF: ordered by this device's time zone or file time`);
-  resetEdits();
-  state.photos = photos;
+  for (const p of photos) p.id = nextPhotoId++;
+  m.map.closePopup();
+  if (append && !photos.length) {
+    const why = [];
+    if (counts.duplicates) why.push(`${counts.duplicates} already added`);
+    if (counts.noLocation) why.push(`${counts.noLocation} without a location`);
+    if (counts.unreadable) why.push(`${counts.unreadable} unreadable`);
+    showError("No new photos. " + why.join(" · "));
+    return;
+  }
+  if (append) {
+    if (state.selecting) setSelecting(false);
+    saveEdit();
+    state.photos = state.photos.concat(photos);
+    for (const key of Object.keys(counts)) counts[key] += state.counts[key];
+  } else {
+    resetEdits();
+    state.photos = photos;
+  }
   state.counts = counts;
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   build();
-  makeThumbs(photos, gen);
-});
+  queueThumbs(photos);
+}
 
 // ---- trip ----
 // keepView: after an edit, keep the selected day and the map where they are.
@@ -111,7 +180,8 @@ function build({ keepView = false } = {}) {
   ui.filterState.textContent = ui.startTime.value || ui.endTime.value ? `· ${filtered} photo${filtered === 1 ? "" : "s"} hidden` : "";
   ui.stats.textContent = photoStats(state.counts, filtered, deletedCount());
   state.places = [];
-  if (kept.length < 1 && state.counts && !state.photos.length && state.history.length) {
+  state.routing = false;
+  if (kept.length < 1 && state.counts && !state.photos.length && deletedCount()) {
     m.tripLayer.clearLayers();
     state.trip = null;
     setBusy(false);
@@ -144,6 +214,7 @@ function build({ keepView = false } = {}) {
   state.routing = t.gaps.length > 0;
   setBusy(state.routing);
   if (state.routing) {
+    setStatus("Finding roads…", 0);
     routeGaps(t.stops, t.gaps, {
       onProgress: (done, total) => { if (gen === state.generation) setStatus(`Finding roads… ${done} of ${total}`, (done / total) * 100); },
     }).then(segs => {
@@ -162,23 +233,33 @@ function build({ keepView = false } = {}) {
   }).then(() => { if (gen === state.generation) log(`place names: ${state.places.filter(Boolean).length} of ${t.stops.length}`); });
 }
 
-// Thumbnails, one at a time, in trip order (so the first days fill in first).
-async function makeThumbs(photos, gen) {
-  const ordered = [...photos].sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
-  let made = 0;
-  for (const p of ordered) {
-    if (gen !== state.generation && !state.photos.includes(p)) return;   // a new set of photos was picked
-    if (p.thumb) continue;
-    p.thumb = await makeThumb(p.file);
-    if (p.thumb) { made++; scheduleRender(); }
-  }
-  log(`thumbnails: ${made} of ${photos.length}`);
+// A single decode queue across batches. Clear/Replace/Undo can retire photos during a decode.
+const thumbQueue = new Set();
+let decoding = false;
+async function queueThumbs(photos) {
+  for (const p of [...photos].sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity))) thumbQueue.add(p);
+  if (decoding) return;
+  decoding = true;
+  try {
+    for (const p of thumbQueue) {
+      const url = await makeThumb(p.file);
+      if (!thumbQueue.delete(p)) { if (url) URL.revokeObjectURL(url); continue; }
+      if (url) { p.thumb = url; scheduleRender(); }
+    }
+    log(`thumbnails: ${state.photos.filter(p => p.thumb).length} of ${state.photos.length}`);
+  } finally { decoding = false; }
 }
-function releaseThumbs(photos) { for (const p of photos) if (p.thumb) URL.revokeObjectURL(p.thumb); }
+function releaseThumbs(photos) {
+  for (const p of photos) {
+    thumbQueue.delete(p);
+    if (p.thumb) URL.revokeObjectURL(p.thumb);
+  }
+}
 
 function photoStats(c, filtered, deleted = 0) {
   if (!c) return "";
-  const parts = [`${c.picked - c.noLocation - c.unreadable} with location`];
+  const parts = [`${c.picked - c.noLocation - c.unreadable - c.duplicates} with location`];
+  if (c.duplicates) parts.push(`${c.duplicates} already added`);
   if (c.noLocation) parts.push(`${c.noLocation} without`);
   if (c.unreadable) parts.push(`${c.unreadable} unreadable`);
   if (deleted) parts.push(`${deleted} deleted`);
@@ -297,10 +378,15 @@ const handlers = {
 // The trip is rebuilt from the remaining photos: roads and place names come from their caches, so only new gaps
 // (between places that are now consecutive) are asked for.
 const gapKey = (t, g) => `${t.stops[g.from].photos.at(-1).id}>${t.stops[g.to].photos[0].id}`;
-const deletedCount = () => state.counts ? state.counts.picked - state.counts.noLocation - state.counts.unreadable - state.photos.length : 0;
+const deletedCount = () => state.counts ? state.counts.picked - state.counts.noLocation - state.counts.unreadable - state.counts.duplicates - state.photos.length : 0;
+
+function saveEdit() {
+  state.history.push({ photos: state.photos, counts: state.counts, cuts: new Set(state.cuts) });
+}
 
 function edit(change) {
-  state.history.push({ photos: state.photos, cuts: new Set(state.cuts) });
+  cancelImport();
+  saveEdit();
   change();
   m.map.closePopup();
   build({ keepView: true });
@@ -314,6 +400,9 @@ function deletePhotos(photos) {
 ui.undoBtn.addEventListener("click", () => {
   const before = state.history.pop();
   if (!before) return;
+  cancelImport();
+  if (before.photos.length < state.photos.length) releaseThumbs(state.photos.slice(before.photos.length));
+  state.counts = before.counts;
   state.photos = before.photos;
   state.cuts = before.cuts;
   m.map.closePopup();
@@ -430,6 +519,7 @@ ui.gmapsBtn.addEventListener("click", () => {
 });
 
 ui.clearBtn.addEventListener("click", () => {
+  cancelImport();
   state.generation++;
   resetEdits();
   state.photos = []; state.counts = null; state.trip = null; state.places = []; state.selectedDay = null; state.routing = false;
@@ -445,6 +535,7 @@ function openHash() {
   if (!location.hash) return;
   const t = decodeTripHash(location.hash);
   if (!t) { log("link not recognised: " + location.hash.slice(0, 40)); return; }
+  cancelImport();
   state.generation++;
   resetEdits();
   state.photos = []; state.counts = null; state.routing = false;
@@ -499,6 +590,10 @@ function setStatus(text, pct) {
 function setBusy(busy) { ui.progress.hidden = !busy; if (!busy) ui.progress.value = 0; }
 function hideError() { ui.errorBox.hidden = true; }
 function setButtons() {
+  ui.pickerTip.hidden = !isIOS || !!state.photos.length || !!state.trip?.shared;
+  ui.addBtn.hidden = !state.counts;
+  ui.chooseBtn.textContent = state.counts ? "Replace photos" : "Choose photos";
+  ui.chooseBtn.classList.toggle("primary", !state.counts);
   const ok = hasRoute();
   ui.shareBtn.disabled = !ok;
   ui.gpxBtn.disabled = !ok;

@@ -11,7 +11,8 @@
 <body>
 <header id="panel">
   <div class="row">
-    <label class="btn primary" for="fileInput">Choose photos</label>
+    <button class="btn primary" id="addBtn" type="button" hidden>Add photos</button>
+    <label id="chooseBtn" class="btn primary" for="fileInput">Choose photos</label>
     <input id="fileInput" type="file" multiple accept="image/*">
     <button id="shareBtn" class="btn" type="button" disabled>Share link</button>
     <button id="gpxBtn" class="btn" type="button" disabled>GPX</button>
@@ -38,6 +39,18 @@
     <p class="mut tiny">Times are local to where each photo was taken.</p>
   </details>
 
+  <div id="pickerTip" class="tiny" hidden>
+    After ✓, iOS may keep the picker open while it prepares photos.
+    To skip conversion, choose <b>Options → Format → Current</b> and keep <b>Location</b> on.
+    For large trips, add batches or drag photos here.
+  </div>
+  <div id="importing" hidden>
+    <div class="row">
+      <span id="importStatus" role="status"></span>
+      <button id="cancelImport" class="btn small" type="button">Cancel</button>
+    </div>
+    <progress id="importProgress" aria-labelledby="importStatus"></progress>
+  </div>
   <progress id="progress" max="100" value="0" hidden></progress>
   <div id="status" role="status">Choose photos that have a location.</div>
   <div id="stats" class="mut tiny"></div>
@@ -53,7 +66,7 @@
       failed. A day runs from 04:00 to 04:00 local time.</p>
     <p class="mut">Editing: tap a place to delete its photos, or a line to remove that route (the photos stay).
       <b>Select</b> deletes the photos of several places at once: tap them or drag a box. <b>Undo</b> reverts edits;
-      choosing the photos again starts over.</p>
+      use <b>Add photos</b> to extend the trip or <b>Replace photos</b> to start over.</p>
     <pre id="log"></pre>
   </details>
 </header>
@@ -81,7 +94,7 @@
       show("unhandled: " + (r && (r.stack || r.message) || String(r)));
     });
     document.addEventListener("change", function (e) {
-      if (!e.target || e.target.id !== "fileInput") return;
+      if (!e.target || e.target.id !== "fileInput" || e.target.dataset.ready) return;
       var n = e.target.files ? e.target.files.length : 0, l = document.getElementById("log"), s = document.getElementById("status");
       if (l) l.textContent += (l.textContent ? "\n" : "") + "picker returned " + n + " file(s)";
       if (s && s.textContent.indexOf("Error:") !== 0) s.textContent = "Picker returned " + n + " photo(s)…";   // the app replaces this at once if it is running

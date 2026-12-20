@@ -133,3 +133,13 @@ p { margin: 4px 0; }
 .lb-prev { left: 8px; top: 50%; transform: translateY(-50%); }
 .lb-next { right: 8px; top: 50%; transform: translateY(-50%); }
 body.lightbox-open { overflow: hidden; }
+
+/* Keep the trip's live route status intact behind the import status, including on cancel. */
+#importing:not([hidden]) ~ #status, #importing:not([hidden]) ~ #progress { display: none; }
+#importStatus { flex: 1; font-variant-numeric: tabular-nums; }
+#panel:has(#fileInput:focus-visible) #chooseBtn { outline: 2px solid var(--blue); outline-offset: 2px; }
+body.dropping::after {
+  content: "Drop to add photos"; position: fixed; inset: 12px; z-index: 3000; pointer-events: none;
+  display: grid; place-items: center; border: 2px dashed var(--blue); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--card) 90%, transparent); font-size: 20px; font-weight: 600;
+}

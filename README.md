@@ -17,7 +17,7 @@ photographed there, and the roads between them. A keepsake of where you went: no
    the map shows the photos themselves as markers. Tap a thumbnail to view the photos full size.
 4. **Editing**: tap a place to delete its photos, or a line (or **Remove route** in a day's list) to remove that route
    while keeping the photos. **Select** deletes the photos of several places at once: tap them or drag a box. **Undo**
-   reverts edits one at a time; choosing the photos again starts over. Roads and names are cached, so after an edit
+   reverts edits one at a time. **Replace photos** starts over. Roads and names are cached, so after an edit
    only gaps between newly consecutive places are routed.
 5. Optional **time filter**: keep only photos taken between two times, local to where each photo was taken.
 6. **Share link** (the trip, its days and place names are in the link; nothing stored on a server; photos are not
@@ -25,6 +25,17 @@ photographed there, and the roads between them. A keepsake of where you went: no
    places of the selected day, or of the trip; Google re-routes between them).
 
 Links from the previous version (`#r=…`) still open.
+
+### Large selections on iPhone and iPad
+
+After the checkmark, iOS can leave the picker open while it prepares the whole selection. The page cannot
+dismiss it or show progress inside it. If the picker offers **Options → Format → Current**, use it to avoid
+format conversion and keep **Location** on. Downloads from iCloud can still take time.
+
+There is no batch limit in PhotoGraph. Use **Add photos** for smaller batches, or drop image files onto the page
+to bypass the picker. Adding skips identical files with the same name already in the trip. **Undo** removes
+the last addition. Once the browser delivers the files, **Cancel** stops reading and leaves the trip intact.
+Diagnostics show time in the picker (including selection) separately from time spent reading metadata.
 
 ## Privacy
 
@@ -36,6 +47,7 @@ exact locations.
 
 | Step | Module |
 | --- | --- |
+| Read and compare photo batches | `js/import.js` |
 | Read GPS and capture time from EXIF (JPEG, HEIC) | `js/exif.js` |
 | Filter by time, order, group into places and days, spot jumps | `js/trip.js` |
 | Road geometry per gap, cached in the browser | `js/route.js` |
