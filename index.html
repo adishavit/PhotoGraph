@@ -17,6 +17,7 @@
     <button id="gpxBtn" class="btn" type="button" disabled>GPX</button>
     <button id="gmapsBtn" class="btn" type="button" disabled>Google Maps</button>
     <button id="clearBtn" class="btn" type="button" disabled>Clear</button>
+    <button id="updateBtn" class="btn small update" type="button" hidden>↻ New version</button>
   </div>
 
   <details id="filter">
@@ -36,6 +37,7 @@
 
   <details id="diag" class="tiny">
     <summary class="mut">About · diagnostics</summary>
+    <p class="mut">Version <span id="version">unknown</span> <span id="updateInfo"></span></p>
     <p class="mut">Photos are read on this device and never uploaded. Only coordinates are sent: to the routing service
       (router.project-osrm.org) to find roads between places, to OpenStreetMap's Nominatim
       (nominatim.openstreetmap.org) for place names, and as map tile requests. Each day has its own colour; solid lines

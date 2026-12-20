@@ -9,12 +9,14 @@ import { dayColor, formatKm, formatDate, clock, stopName } from "./days.js";
 import { renderDays, stopPopup } from "./panel.js";
 import { makeThumb } from "./thumbs.js";
 import { openLightbox } from "./lightbox.js";
+import { versionLabel, parseDocumentLastModified, deployedTime, isNewer } from "./version.js";
 
 const $ = id => document.getElementById(id);
 const ui = {
   fileInput: $("fileInput"), shareBtn: $("shareBtn"), gpxBtn: $("gpxBtn"), gmapsBtn: $("gmapsBtn"), clearBtn: $("clearBtn"),
   startTime: $("startTime"), endTime: $("endTime"), filterReset: $("filterReset"), filterState: $("filterState"),
   progress: $("progress"), status: $("status"), stats: $("stats"), errorBox: $("errorBox"), log: $("log"), days: $("days"),
+  updateBtn: $("updateBtn"), version: $("version"), updateInfo: $("updateInfo"),
 };
 
 // ---- diagnostics ----
@@ -321,6 +323,39 @@ function openHash() {
 window.addEventListener("hashchange", openHash);
 openHash();
 render();
+
+// ---- version and updates ----
+// The version is this page's deploy time (see version.js). A newer deploy shows the "New version" button.
+const UPDATE_CHECK_EVERY_MS = 10 * 60_000;
+const runningTime = parseDocumentLastModified(document.lastModified);
+let lastUpdateCheck = 0;
+ui.version.textContent = versionLabel(runningTime) || "unknown";
+
+async function checkForUpdate() {
+  if (!/^https?:$/.test(location.protocol)) return;
+  lastUpdateCheck = Date.now();
+  const deployed = await deployedTime(location.pathname);
+  const newer = isNewer(deployed, runningTime);
+  ui.updateBtn.hidden = !newer;
+  ui.updateBtn.title = newer ? `Version ${versionLabel(deployed)} is available` : "";
+  ui.updateInfo.textContent = newer ? `· ${versionLabel(deployed)} is available` : Number.isFinite(deployed) ? "· up to date" : "";
+  if (newer) log(`new version deployed: ${versionLabel(deployed)} (running ${versionLabel(runningTime)})`);
+}
+
+// Reloading revalidates only the page itself: the scripts and styles could still come from the browser cache (Pages
+// lets it keep them 10 minutes). Re-fetch this app's own files first, so the reload gets the new ones.
+ui.updateBtn.addEventListener("click", async () => {
+  if (state.photos.length && !confirm("Reload with the new version? You will need to choose the photos again.")) return;
+  ui.updateBtn.disabled = true;
+  const own = performance.getEntriesByType("resource").map(e => e.name)
+    .filter(u => u.startsWith(location.origin) && /\.(js|css)(\?|$)/.test(u));
+  await Promise.all(own.map(u => fetch(u, { cache: "reload" }).catch(() => {})));
+  location.reload();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - lastUpdateCheck > UPDATE_CHECK_EVERY_MS) checkForUpdate();
+});
+checkForUpdate();
 
 // ---- UI helpers ----
 function setStatus(text, pct) {
