@@ -15,8 +15,12 @@ photographed there, and the roads between them. A keepsake of where you went: no
 3. The **days panel**: one card per day (date, from → to, places, km, hours, where you spent the night, thumbnails).
    Pick a day to see only it: its places in order with the photos taken at each and the distance between them;
    the map shows the photos themselves as markers. Tap a thumbnail to view the photos full size.
-4. Optional **time filter**: keep only photos taken between two times, local to where each photo was taken.
-5. **Share link** (the trip, its days and place names are in the link; nothing stored on a server; photos are not
+4. **Editing**: tap a place to delete its photos, or a line (or **Remove route** in a day's list) to remove that route
+   while keeping the photos. **Select** deletes the photos of several places at once: tap them or drag a box. **Undo**
+   reverts edits one at a time; choosing the photos again starts over. Roads and names are cached, so after an edit
+   only gaps between newly consecutive places are routed.
+5. Optional **time filter**: keep only photos taken between two times, local to where each photo was taken.
+6. **Share link** (the trip, its days and place names are in the link; nothing stored on a server; photos are not
    included), **GPX** (a waypoint per photo, one track per day), **Google Maps** (driving directions through up to 9
    places of the selected day, or of the trip; Google re-routes between them).
 

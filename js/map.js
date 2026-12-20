@@ -131,6 +131,9 @@ const reducedMotion = () => !!(window.matchMedia && matchMedia("(prefers-reduced
  * @param {number|null} v.selectedDay
  * @param {(day:number)=>string} v.color
  * @param {(i:number)=>HTMLElement} v.popup   popup content for stop i
+ * @param {(k:number)=>HTMLElement} [v.gapPopup]   popup content for segment k (lines are tappable only with it)
+ * @param {Set<number>} [v.selected]   stops picked in select mode (highlighted)
+ * @param {boolean} [v.selecting]   select mode: stops have no popup; a tap calls onStop
  * @param {(i:number)=>void} [v.onStop]
  * @returns {L.Layer[]} the marker per stop index
  */
@@ -151,12 +154,17 @@ export function drawTrip(m, v) {
     } else {
       L.polyline(seg.points, { color: c, weight: f ? 2 : 3, opacity: f ? 0.3 : 0.95, dashArray: "6 8", interactive: false }).addTo(tripLayer);
     }
+    // a wide invisible twin, so a thin line is easy to tap
+    if (v.gapPopup) L.polyline(seg.points, { color: c, weight: 18, opacity: 0, bubblingMouseEvents: false })
+      .bindPopup(() => v.gapPopup(k), { maxWidth: 260, autoPanPadding: [20, 20] }).addTo(tripLayer);
   }
   const markers = [];
   trip.stops.forEach((s, i) => {
     const d = s.day, day = trip.days[d], c = color(d), ll = [s.lat, s.lon];
     let mk;
-    if (faded(d)) {
+    if (v.selected && v.selected.has(i)) {
+      mk = L.circleMarker(ll, { radius: 10, color: "#0a66d8", weight: 3, fillColor: c, fillOpacity: 0.9 });
+    } else if (faded(d)) {
       mk = L.circleMarker(ll, { radius: 3.5, color: c, weight: 1, opacity: 0.5, fillColor: c, fillOpacity: 0.35 });
     } else if (sel !== null && sel !== undefined) {
       const n = i - day.firstStop + 1, thumb = s.photos?.find(p => p.thumb)?.thumb;
@@ -170,7 +178,7 @@ export function drawTrip(m, v) {
     } else {
       mk = L.circleMarker(ll, { radius: 5, color: "#ffffff", weight: 2, fillColor: c, fillOpacity: 1 });
     }
-    mk.bindPopup(() => popup(i), { maxWidth: 300, minWidth: 220, autoPanPadding: [20, 20] });
+    if (!v.selecting) mk.bindPopup(() => popup(i), { maxWidth: 300, minWidth: 220, autoPanPadding: [20, 20] });
     if (v.onStop) mk.on("click", () => v.onStop(i));
     mk.addTo(tripLayer);
     markers[i] = mk;

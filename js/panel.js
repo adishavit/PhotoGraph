@@ -35,7 +35,7 @@ function thumbButton(photo, onClick, cls = "th") {
 /**
  * @param {HTMLElement} el
  * @param {object} v  {trip, places, selectedDay, color, locale}
- * @param {object} on {selectDay(d|null), focusStop(i), openPhotos(stopIndex, photoIndex)}
+ * @param {object} on {selectDay(d|null), focusStop(i), openPhotos(stopIndex, photoIndex), editable()?, removeGap(k)?, deleteStop(i)?}
  */
 export function renderDays(el, v, on) {
   const { trip, places, selectedDay: sel, color } = v;
@@ -78,7 +78,10 @@ export function renderDays(el, v, on) {
     const list = h("ol", { class: "places" });
     for (let i = d.firstStop; i < d.endStop; i++) {
       const seg = trip.segments[i - 1];
-      if (seg && trip.stops[seg.to].day === sel && seg.kind !== "none") list.append(h("li", { class: "travel" }, travelText(seg)));
+      if (seg && trip.stops[seg.to].day === sel && seg.kind !== "none") {
+        list.append(h("li", { class: "travel" }, travelText(seg),
+          on.editable?.() ? h("button", { class: "btn link", type: "button", "aria-label": "Remove this route", onclick: e => { e.stopPropagation(); on.removeGap(i - 1); } }, "Remove route") : null));
+      }
       list.append(placeRow(trip, i, places, color(sel), on));
     }
     el.append(list);
@@ -118,5 +121,16 @@ export function stopPopup(trip, i, places, on) {
     sub ? h("div", { class: "mut tiny" }, sub) : null,
     when ? h("div", { class: "mut tiny" }, when) : null,
     photos.length ? h("div", { class: "th-row" }, photos.slice(0, 12).map((ph, k) => thumbButton(ph, () => on.openPhotos(i, k))),
-      photos.length > 12 ? h("button", { class: "th more", type: "button", onclick: () => on.openPhotos(i, 12) }, `+${photos.length - 12}`) : null) : null);
+      photos.length > 12 ? h("button", { class: "th more", type: "button", onclick: () => on.openPhotos(i, 12) }, `+${photos.length - 12}`) : null) : null,
+    on.editable?.() && photos.length ? h("div", { class: "pop-actions" },
+      h("button", { class: "btn small danger", type: "button", onclick: () => on.deleteStop(i) }, `Delete ${plural(photos.length, "photo")}`)) : null);
+}
+
+/** Popup content for segment k (the line between stop k and stop k + 1). */
+export function gapPopup(trip, k, on) {
+  const seg = trip.segments[k];
+  return h("div", { class: "pop" },
+    h("b", {}, travelText(seg).replace(/^↓ /, "")),
+    on.editable?.() ? h("div", { class: "pop-actions" },
+      h("button", { class: "btn small", type: "button", onclick: () => on.removeGap(k) }, "Remove route")) : null);
 }

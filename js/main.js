@@ -6,7 +6,7 @@ import { lookupPlaces } from "./places.js";
 import { encodeTripHash, decodeTripHash, buildGpx, googleMapsUrl } from "./share.js";
 import { createMap, drawTrip, fitPoints, prefersDark } from "./map.js";
 import { dayColor, formatKm, formatDate, clock, stopName } from "./days.js";
-import { renderDays, stopPopup } from "./panel.js";
+import { renderDays, stopPopup, gapPopup } from "./panel.js";
 import { makeThumb } from "./thumbs.js";
 import { openLightbox } from "./lightbox.js";
 import { versionLabel, parseDocumentLastModified, deployedTime, isNewer } from "./version.js";
@@ -17,6 +17,8 @@ const ui = {
   startTime: $("startTime"), endTime: $("endTime"), filterReset: $("filterReset"), filterState: $("filterState"),
   progress: $("progress"), status: $("status"), stats: $("stats"), errorBox: $("errorBox"), log: $("log"), days: $("days"),
   updateBtn: $("updateBtn"), version: $("version"), updateInfo: $("updateInfo"),
+  selectBtn: $("selectBtn"), undoBtn: $("undoBtn"), selectBar: $("selectBar"), selectInfo: $("selectInfo"),
+  selectDelete: $("selectDelete"), selectDone: $("selectDone"),
 };
 
 // ---- diagnostics ----
@@ -32,14 +34,19 @@ window.addEventListener("unhandledrejection", e => showError(e.reason?.message |
 
 // ---- state ----
 const state = {
-  photos: [],          // photos with a location: {name, file, lat, lon, alt, time, wallClock, timeSource, thumb?}
+  photos: [],          // photos with a location: {id, name, file, lat, lon, alt, time, wallClock, timeSource, thumb?}
   counts: null,        // {picked, noLocation, unreadable}
   trip: null,          // {days, stops, gaps, segments, shared, legacy}
   places: [],          // place per stop index (null: unknown)
   selectedDay: null,   // null: all days
   routing: false,
   generation: 0,       // bumps on every new trip, so slower work for an older trip can't overwrite a newer one
+  cuts: new Set(),     // removed routes, as "photoId>photoId": the last photo of a stop > the first photo of the next
+  history: [],         // undo: {photos, cuts} before each edit
+  selecting: false,    // select mode: tap places or drag a box over them, then delete their photos
+  selection: new Set(),// stop indices picked in select mode
 };
+let nextPhotoId = 0;
 const m = createMap($("map"), log);
 const dark = prefersDark();
 const color = d => dayColor(d, dark);
@@ -78,14 +85,14 @@ ui.fileInput.addEventListener("change", async () => {
       const ex = await readExif(f);
       if (ex.lat === null) { counts.noLocation++; continue; }
       const t = photoTime(ex, f.lastModified);
-      photos.push({ name: f.name, file: f, lat: ex.lat, lon: ex.lon, alt: ex.alt, time: t.time, wallClock: t.wallClock, timeSource: t.source });
+      photos.push({ id: nextPhotoId++, name: f.name, file: f, lat: ex.lat, lon: ex.lon, alt: ex.alt, time: t.time, wallClock: t.wallClock, timeSource: t.source });
     } catch (e) { counts.unreadable++; log(`${f.name}: ${e.message}`); }
   }
   if (gen !== state.generation) return;
   log(`read ${files.length} files: ${photos.length} with location, ${counts.noLocation} without, ${counts.unreadable} unreadable`);
   const noTz = photos.filter(p => p.timeSource !== "exif").length;
   if (noTz) log(`${noTz} photo(s) without a time zone in EXIF: ordered by this device's time zone or file time`);
-  releaseThumbs(state.photos);
+  resetEdits();
   state.photos = photos;
   state.counts = counts;
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
@@ -94,14 +101,24 @@ ui.fileInput.addEventListener("change", async () => {
 });
 
 // ---- trip ----
-function build() {
+// keepView: after an edit, keep the selected day and the map where they are.
+function build({ keepView = false } = {}) {
   const gen = ++state.generation;
   hideError();
+  state.selection = new Set();
   const kept = filterByTime(state.photos, ui.startTime.value, ui.endTime.value);
   const filtered = state.photos.length - kept.length;
   ui.filterState.textContent = ui.startTime.value || ui.endTime.value ? `· ${filtered} photo${filtered === 1 ? "" : "s"} hidden` : "";
-  ui.stats.textContent = photoStats(state.counts, filtered);
+  ui.stats.textContent = photoStats(state.counts, filtered, deletedCount());
   state.places = [];
+  if (kept.length < 1 && state.counts && !state.photos.length && state.history.length) {
+    m.tripLayer.clearLayers();
+    state.trip = null;
+    setBusy(false);
+    render();
+    setStatus("All photos deleted. Undo brings them back.");
+    return;
+  }
   if (kept.length < 1) {
     m.tripLayer.clearLayers();
     state.trip = null;
@@ -113,12 +130,14 @@ function build() {
     return;
   }
   const t = buildTrip(kept);
+  for (const g of t.gaps) if (g.kind !== "same" && state.cuts.has(gapKey(t, g))) g.kind = "removed";
   // straight placeholders until the roads arrive
-  const segments = t.gaps.map(g => ({ from: g.from, to: g.to, kind: g.kind === "same" ? "none" : "straight", reason: "pending",
+  const segments = t.gaps.map(g => ({ from: g.from, to: g.to, kind: g.kind === "same" || g.kind === "removed" ? "none" : "straight", reason: "pending",
     points: [[t.stops[g.from].lat, t.stops[g.from].lon], [t.stops[g.to].lat, t.stops[g.to].lon]], distance: g.dist }));
   state.trip = { ...t, segments, shared: false, legacy: false };
-  state.selectedDay = t.days.length === 1 ? 0 : null;
-  render({ fit: true });
+  const keepDay = keepView && state.selectedDay !== null && state.selectedDay < t.days.length;
+  state.selectedDay = keepDay ? state.selectedDay : t.days.length === 1 ? 0 : null;
+  render({ fit: !keepView });
   log(`${t.days.length} day(s), ${t.stops.length} place(s): ` + t.days.map(d => `${d.key} ${d.endStop - d.firstStop}`).join(", "));
 
   // roads and place names in parallel (different services, each rate-limited)
@@ -157,11 +176,12 @@ async function makeThumbs(photos, gen) {
 }
 function releaseThumbs(photos) { for (const p of photos) if (p.thumb) URL.revokeObjectURL(p.thumb); }
 
-function photoStats(c, filtered) {
+function photoStats(c, filtered, deleted = 0) {
   if (!c) return "";
   const parts = [`${c.picked - c.noLocation - c.unreadable} with location`];
   if (c.noLocation) parts.push(`${c.noLocation} without`);
   if (c.unreadable) parts.push(`${c.unreadable} unreadable`);
+  if (deleted) parts.push(`${deleted} deleted`);
   if (filtered) parts.push(`${filtered} outside the time filter`);
   return `${c.picked} photo${c.picked === 1 ? "" : "s"}: ` + parts.join(" · ");
 }
@@ -186,6 +206,8 @@ function tripSummary(t) {
     text += ` · ${straight.length} straight line${straight.length === 1 ? "" : "s"}: ` +
       Object.entries(why).map(([r, n]) => `${n} ${REASON_TEXT[r] ? REASON_TEXT[r][n === 1 ? 0 : 1] : r}`).join(", ");
   }
+  const removed = t.segments.filter(s => s.reason === "removed").length;
+  if (removed) text += ` · ${removed} route${removed === 1 ? "" : "s"} removed`;
   return text;
 }
 
@@ -202,8 +224,11 @@ function render({ fit = false } = {}) {
   ui.days.hidden = !t;
   if (!t) { ui.days.replaceChildren(); markers = []; return; }
   // Redrawing the map closes an open popup: while one is open, update only the panel and redraw when it closes.
-  if (openPopupStop() === null) {
-    markers = drawTrip(m, { trip: t, selectedDay: state.selectedDay, color, popup: i => stopPopup(t, i, state.places, handlers) });
+  if (!openPopup) {
+    const editing = handlers.editable() && !state.selecting;
+    markers = drawTrip(m, { trip: t, selectedDay: state.selectedDay, color, popup: i => stopPopup(t, i, state.places, handlers),
+      gapPopup: editing ? k => gapPopup(t, k, handlers) : undefined,
+      selecting: state.selecting, selected: state.selection, onStop: state.selecting ? toggleStop : undefined });
     mapDirty = false;
   } else mapDirty = true;
   renderDays(ui.days, { trip: t, places: state.places, selectedDay: state.selectedDay, color }, handlers);
@@ -211,11 +236,12 @@ function render({ fit = false } = {}) {
   if (fit) fitPoints(m, visiblePoints(), false);
 }
 
-function openPopupStop() {
-  const i = markers.findIndex(mk => mk && mk.isPopupOpen && mk.isPopupOpen());
-  return i === -1 ? null : i;
-}
-m.map.on("popupclose", () => { if (mapDirty) setTimeout(() => { if (openPopupStop() === null) render(); }, 0); });
+let openPopup = null;   // a stop's or a line's popup
+m.map.on("popupopen", e => { openPopup = e.popup; });
+m.map.on("popupclose", e => {
+  if (openPopup === e.popup) openPopup = null;
+  if (mapDirty) setTimeout(() => { if (!openPopup) render(); }, 0);
+});
 
 function visiblePoints() {
   const t = state.trip, d = state.selectedDay;
@@ -255,7 +281,115 @@ const handlers = {
     }
     openLightbox(items, start);
   },
+  // editing (photo trips only: a shared trip has no photos to rebuild from)
+  editable: () => !!state.trip && !state.trip.shared,
+  removeGap(k) {
+    const t = state.trip;
+    if (t && t.gaps[k]) edit(() => state.cuts.add(gapKey(t, t.gaps[k])));
+  },
+  deleteStop(i) {
+    const t = state.trip;
+    if (t && t.stops[i]) deletePhotos(t.stops[i].photos);
+  },
 };
+
+// ---- editing: delete photos, remove routes, undo, select mode ----
+// The trip is rebuilt from the remaining photos: roads and place names come from their caches, so only new gaps
+// (between places that are now consecutive) are asked for.
+const gapKey = (t, g) => `${t.stops[g.from].photos.at(-1).id}>${t.stops[g.to].photos[0].id}`;
+const deletedCount = () => state.counts ? state.counts.picked - state.counts.noLocation - state.counts.unreadable - state.photos.length : 0;
+
+function edit(change) {
+  state.history.push({ photos: state.photos, cuts: new Set(state.cuts) });
+  change();
+  m.map.closePopup();
+  build({ keepView: true });
+}
+
+function deletePhotos(photos) {
+  const drop = new Set(photos);
+  edit(() => { state.photos = state.photos.filter(p => !drop.has(p)); });
+}
+
+ui.undoBtn.addEventListener("click", () => {
+  const before = state.history.pop();
+  if (!before) return;
+  state.photos = before.photos;
+  state.cuts = before.cuts;
+  m.map.closePopup();
+  build({ keepView: true });
+});
+
+// Forget edits (new photos, Clear, a shared link); thumbnails of deleted photos are released too.
+function resetEdits() {
+  releaseThumbs(new Set([...state.photos, ...state.history.flatMap(h => h.photos)]));
+  state.history = [];
+  state.cuts = new Set();
+  if (state.selecting) setSelecting(false);
+}
+
+ui.selectBtn.addEventListener("click", () => setSelecting(!state.selecting));
+ui.selectDone.addEventListener("click", () => setSelecting(false));
+ui.selectDelete.addEventListener("click", () => {
+  const t = state.trip, photos = [...state.selection].flatMap(i => t.stops[i].photos);
+  setSelecting(false);
+  deletePhotos(photos);
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && state.selecting) setSelecting(false); });
+
+function setSelecting(on) {
+  state.selecting = on;
+  state.selection = new Set();
+  m.map.closePopup();
+  m.map.dragging[on ? "disable" : "enable"]();
+  m.map.getContainer().classList.toggle("selecting", on);
+  ui.selectBtn.classList.toggle("primary", on);
+  ui.selectBar.hidden = !on;
+  updateSelectBar();
+  render();
+}
+
+function toggleStop(i) {
+  if (!state.selection.delete(i)) state.selection.add(i);
+  updateSelectBar();
+  render();
+}
+
+function updateSelectBar() {
+  const t = state.trip, n = state.selection.size;
+  const photos = t ? [...state.selection].reduce((a, i) => a + t.stops[i].photos.length, 0) : 0;
+  ui.selectInfo.textContent = n ? `${n} place${n === 1 ? "" : "s"} · ${photos} photo${photos === 1 ? "" : "s"}` : "Tap places, or drag a box over them.";
+  ui.selectDelete.disabled = !n;
+}
+
+// In select mode, dragging on the map selects the places inside the box (of the selected day, if one is selected).
+(function boxSelect() {
+  const el = m.map.getContainer();
+  let start = null, box = null;
+  el.addEventListener("pointerdown", e => {
+    if (state.selecting && e.isPrimary && !e.target.closest(".leaflet-control")) start = e;
+  });
+  el.addEventListener("pointermove", e => {
+    if (!start || e.pointerId !== start.pointerId) return;
+    const bounds = L.latLngBounds(m.map.mouseEventToLatLng(start), m.map.mouseEventToLatLng(e));
+    if (box) { box.setBounds(bounds); return; }
+    if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) < 6) return;   // still a tap
+    el.setPointerCapture(e.pointerId);
+    box = L.rectangle(bounds, { color: "#0a66d8", weight: 1, dashArray: "4 4", fillOpacity: 0.1, interactive: false }).addTo(m.map);
+  });
+  const finish = () => {
+    if (box && state.trip) {
+      const b = box.getBounds(), d = state.selectedDay;
+      state.trip.stops.forEach((s, i) => { if ((d === null || s.day === d) && b.contains([s.lat, s.lon])) state.selection.add(i); });
+      updateSelectBar();
+      render();
+    }
+    if (box) box.remove();
+    start = box = null;
+  };
+  el.addEventListener("pointerup", finish);
+  el.addEventListener("pointercancel", finish);
+})();
 
 ui.startTime.addEventListener("change", () => { if (state.photos.length) build(); });
 ui.endTime.addEventListener("change", () => { if (state.photos.length) build(); });
@@ -297,7 +431,7 @@ ui.gmapsBtn.addEventListener("click", () => {
 
 ui.clearBtn.addEventListener("click", () => {
   state.generation++;
-  releaseThumbs(state.photos);
+  resetEdits();
   state.photos = []; state.counts = null; state.trip = null; state.places = []; state.selectedDay = null; state.routing = false;
   m.tripLayer.clearLayers();
   ui.stats.textContent = ""; ui.filterState.textContent = "";
@@ -312,7 +446,7 @@ function openHash() {
   const t = decodeTripHash(location.hash);
   if (!t) { log("link not recognised: " + location.hash.slice(0, 40)); return; }
   state.generation++;
-  releaseThumbs(state.photos);
+  resetEdits();
   state.photos = []; state.counts = null; state.routing = false;
   state.trip = { days: t.days, stops: t.stops, gaps: [], segments: t.segments, shared: true, legacy: t.legacy };
   state.places = t.places;
@@ -370,4 +504,6 @@ function setButtons() {
   ui.gpxBtn.disabled = !ok;
   ui.gmapsBtn.disabled = !ok;
   ui.clearBtn.disabled = !state.trip && !state.photos.length && !state.counts;
+  ui.selectBtn.hidden = !handlers.editable() && !state.selecting;
+  ui.undoBtn.hidden = !state.history.length;
 }

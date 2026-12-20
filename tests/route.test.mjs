@@ -167,6 +167,15 @@ test("route cache entries from v1 (which may hold teleported roads) are removed"
   assert.ok([...s.m.keys()].some(k => k.startsWith(ROUTE.CACHE_PREFIX)));
 });
 
+test("a removed gap is never requested, draws nothing, and splits the runs", async () => {
+  const { stops, gaps } = trip([S(31.78, 35.01), S(31.79, 35.05), S(31.77, 35.16), S(31.80, 35.20)]);
+  gaps[1].kind = "removed";
+  const osrm = fakeOsrm();
+  const segs = await routeGaps(stops, gaps, { fetchFn: osrm.fetchFn, storage: null, sleep: noSleep });
+  assert.deepEqual(segs.map(s => [s.kind, s.reason]), [["road", "routed"], ["none", "removed"], ["road", "routed"]]);
+  assert.equal(osrm.calls.length, 2);
+});
+
 test("clearRouteCache removes only route entries", () => {
   const s = new MemStorage();
   s.setItem(ROUTE.CACHE_PREFIX + "x", "1"); s.setItem("other", "2");

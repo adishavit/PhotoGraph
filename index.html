@@ -17,7 +17,15 @@
     <button id="gpxBtn" class="btn" type="button" disabled>GPX</button>
     <button id="gmapsBtn" class="btn" type="button" disabled>Google Maps</button>
     <button id="clearBtn" class="btn" type="button" disabled>Clear</button>
+    <button id="selectBtn" class="btn" type="button" hidden>Select</button>
+    <button id="undoBtn" class="btn" type="button" hidden>↶ Undo</button>
     <button id="updateBtn" class="btn small update" type="button" hidden>↻ New version</button>
+  </div>
+
+  <div id="selectBar" class="select-bar" hidden>
+    <span id="selectInfo"></span>
+    <button id="selectDelete" class="btn small danger" type="button" disabled>Delete photos</button>
+    <button id="selectDone" class="btn small" type="button">Done</button>
   </div>
 
   <details id="filter">
@@ -43,6 +51,9 @@
       (nominatim.openstreetmap.org) for place names, and as map tile requests. Each day has its own colour; solid lines
       follow roads, dashed lines are straight where no believable road route exists (flights, ferries) or routing
       failed. A day runs from 04:00 to 04:00 local time.</p>
+    <p class="mut">Editing: tap a place to delete its photos, or a line to remove that route (the photos stay).
+      <b>Select</b> deletes the photos of several places at once: tap them or drag a box. <b>Undo</b> reverts edits;
+      choosing the photos again starts over.</p>
     <pre id="log"></pre>
   </details>
 </header>
