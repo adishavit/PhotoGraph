@@ -8,13 +8,14 @@ const MAX_BYTES = 64 * 1024 * 1024;     // HEIC may keep it further in: then sca
 
 /**
  * @param {Blob} blob
- * @returns {Promise<{lat:number|null, lon:number|null, taken:string|null, offset:string|null, hasExif:boolean}>}
- *   taken: "YYYY:MM:DD HH:MM:SS" as the camera wrote it (local wall-clock time); offset: e.g. "+02:00".
+ * @returns {Promise<{lat:number|null, lon:number|null, alt:number|null, taken:string|null, offset:string|null, hasExif:boolean}>}
+ *   taken: "YYYY:MM:DD HH:MM:SS" as the camera wrote it (local wall-clock time); offset: e.g. "+02:00";
+ *   alt: GPS altitude in metres above sea level (negative below it), when the camera wrote one.
  */
 export async function readExif(blob) {
   let result = scan(new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer()));
   if (!result && blob.size > HEAD_BYTES) result = scan(new Uint8Array(await blob.slice(0, MAX_BYTES).arrayBuffer()));
-  return result || { lat: null, lon: null, taken: null, offset: null, hasExif: false };
+  return result || { lat: null, lon: null, alt: null, taken: null, offset: null, hasExif: false };
 }
 
 /** Scans bytes for the first valid EXIF block and decodes it. Exported for tests. */
@@ -60,9 +61,15 @@ function decodeTiff(buf, dv, t) {
     const deg = v[0] + v[1] / 60 + v[2] / 3600;
     return Number.isFinite(deg) ? deg : null;
   };
+  const rational = e => {  // type 5 (RATIONAL) x1
+    if (!e || dv.getUint16(e + 2, le) !== 5) return null;
+    const p = valuePos(e, 8), num = dv.getUint32(p, le), den = dv.getUint32(p + 4, le);
+    return den ? num / den : null;
+  };
+  const byte = e => e && dv.getUint16(e + 2, le) === 1 ? buf[e + 8] : null;   // type 1 (BYTE) x1, stored inline
 
   const ifd0 = ifd(dv.getUint32(t + 4, le));
-  const out = { lat: null, lon: null, taken: null, offset: null, hasExif: true };
+  const out = { lat: null, lon: null, alt: null, taken: null, offset: null, hasExif: true };
   if (ifd0.has(0x8769)) {                       // Exif IFD
     const ex = ifd(dv.getUint32(ifd0.get(0x8769) + 8, le));
     out.taken = ascii(ex.get(0x9003)) || ascii(ex.get(0x9004));   // DateTimeOriginal, else DateTimeDigitized
@@ -78,6 +85,8 @@ function decodeTiff(buf, dv, t) {
       // (0, 0) is what broken GPS writers emit; real photos there are vanishingly rare.
       if (Math.abs(sLat) <= 90 && Math.abs(sLon) <= 180 && !(sLat === 0 && sLon === 0)) { out.lat = sLat; out.lon = sLon; }
     }
+    const alt = rational(g.get(0x0006));          // GPSAltitude; GPSAltitudeRef 1 = below sea level
+    if (out.lat !== null && alt !== null) out.alt = byte(g.get(0x0005)) === 1 ? -alt : alt;
   }
   if (out.taken && !/^\d{4}:\d\d:\d\d \d\d:\d\d:\d\d/.test(out.taken)) out.taken = null;   // e.g. "0000:00:00 00:00:00" is caught below
   if (out.taken && out.taken.startsWith("0000")) out.taken = null;

@@ -30,7 +30,7 @@ window.addEventListener("unhandledrejection", e => showError(e.reason?.message |
 
 // ---- state ----
 const state = {
-  photos: [],          // photos with a location: {name, file, lat, lon, time, wallClock, timeSource, thumb?}
+  photos: [],          // photos with a location: {name, file, lat, lon, alt, time, wallClock, timeSource, thumb?}
   counts: null,        // {picked, noLocation, unreadable}
   trip: null,          // {days, stops, gaps, segments, shared, legacy}
   places: [],          // place per stop index (null: unknown)
@@ -76,7 +76,7 @@ ui.fileInput.addEventListener("change", async () => {
       const ex = await readExif(f);
       if (ex.lat === null) { counts.noLocation++; continue; }
       const t = photoTime(ex, f.lastModified);
-      photos.push({ name: f.name, file: f, lat: ex.lat, lon: ex.lon, time: t.time, wallClock: t.wallClock, timeSource: t.source });
+      photos.push({ name: f.name, file: f, lat: ex.lat, lon: ex.lon, alt: ex.alt, time: t.time, wallClock: t.wallClock, timeSource: t.source });
     } catch (e) { counts.unreadable++; log(`${f.name}: ${e.message}`); }
   }
   if (gen !== state.generation) return;

@@ -47,8 +47,11 @@ exact locations.
 - **Routing.** Each gap between consecutive stops is routed on its own by OSRM (driving profile, public demo server,
   at most one request per second; consecutive gaps share a request). A gap with no road route, or a road route longer
   than both 3× the straight line and the straight line plus 3 km, is drawn straight; it does not affect the other gaps. A gap longer
-  than 30 km covered faster than 300 km/h is treated as a flight and never routed. Results are cached per gap in
-  `localStorage`.
+  than 30 km covered faster than 300 km/h, or to or from a photo whose GPS altitude is 6,000 m or more (taken from a
+  plane), is treated as a flight and never routed. Each stop may snap at most 5 km onto a road: otherwise OSRM, given two
+  places no road joins (an ocean between them), snaps one of them to whatever road it can reach, and a "road" would be
+  drawn via another continent. A gap over 30 km whose drive takes more than 1.7× the time between the photos (a photo
+  at the departure airport, the next one after landing) is also a flight. Results are cached per gap in `localStorage`.
 - **Days.** A photo's day is its local date, shifted so that 00:00–04:00 belongs to the day before. Days never go
   backwards (flying west across midnight). The night is the place where the day ended, if the next day starts within
   2 km of it. Day colours are a fixed 8-colour categorical palette checked for colour-vision deficiency, light and

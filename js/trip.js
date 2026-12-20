@@ -5,6 +5,7 @@ export const TRIP = Object.freeze({
   STOP_RADIUS_M: 30,         // consecutive photos closer than this to the stop's first photo belong to the same stop
   JUMP_MIN_M: 30_000,        // a gap counts as a jump (flight, fast train) only if at least this long ...
   JUMP_MIN_KMH: 300,         // ... and covered faster than this
+  AIRBORNE_ALT_M: 6000,      // a photo this high (GPS altitude) was taken from a plane: the highest roads are ~5,800 m
   DAY_START_HOUR: 4,         // a trip day runs 04:00-04:00 local time, so a late dinner stays on its day
 });
 
@@ -88,7 +89,8 @@ export function groupStops(photos, radiusM = TRIP.STOP_RADIUS_M) {
 /**
  * One gap per pair of consecutive stops.
  * kind "same": both stops at one place (across a day boundary): nothing to draw.
- * kind "jump": too long and too fast to have been driven: drawn as a straight line, never routed.
+ * kind "jump": too long and too fast to have been driven, or to or from a photo taken in the air: drawn as a straight
+ *   line, never routed.
  * kind "route": ask the router.
  */
 export function classifyGaps(stops) {
@@ -100,10 +102,13 @@ export function classifyGaps(stops) {
     const tA = a.photos[a.photos.length - 1].time, tB = b.time;
     const seconds = Number.isFinite(tA) && Number.isFinite(tB) ? Math.max(0, (tB - tA) / 1000) : null;
     const kmh = seconds ? dist / seconds * 3.6 : null;
-    const jump = dist >= TRIP.JUMP_MIN_M && kmh !== null && kmh > TRIP.JUMP_MIN_KMH;
+    const jump = (dist >= TRIP.JUMP_MIN_M && kmh !== null && kmh > TRIP.JUMP_MIN_KMH) || airborne(a) || airborne(b);
     // "same": consecutive stops at one place (only across a day boundary, e.g. the hotel at night and next morning)
     const kind = dist < TRIP.STOP_RADIUS_M ? "same" : jump ? "jump" : "route";
     gaps.push({ from: i, to: i + 1, dist, seconds, kind });
   }
   return gaps;
 }
+
+/** A stop with a photo taken from a plane (its GPS altitude is above any road). */
+export const airborne = stop => (stop.photos || []).some(p => Number.isFinite(p.alt) && p.alt >= TRIP.AIRBORNE_ALT_M);

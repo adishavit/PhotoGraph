@@ -13,6 +13,12 @@ test("JPEG with GPS (big-endian), north/east", async () => {
   assert.equal(r.offset, "+03:00");
 });
 
+test("GPS altitude: from a plane, below sea level, and absent", async () => {
+  assert.ok(near((await readExif(fx("jpeg_gps_inflight.jpg"))).alt, 10668.4));
+  assert.ok(near((await readExif(fx("jpeg_gps_deadsea.jpg"))).alt, -430));
+  assert.equal((await readExif(fx("jpeg_gps_telaviv.jpg"))).alt, null);
+});
+
 test("JPEG with GPS, west longitude is negative", async () => {
   const r = await readExif(fx("jpeg_gps_newyork.jpg"));
   assert.ok(near(r.lat, 40.7128) && near(r.lon, -74.006), JSON.stringify(r));
@@ -38,7 +44,7 @@ test("EXIF without GPS, and files without EXIF", async () => {
   }
   for (const f of ["jpeg_noexif.jpg", "png_plain.png"]) {
     const r = await readExif(fx(f));
-    assert.deepEqual(r, { lat: null, lon: null, taken: null, offset: null, hasExif: false });
+    assert.deepEqual(r, { lat: null, lon: null, alt: null, taken: null, offset: null, hasExif: false });
   }
   const text = await readExif(new Blob(["Exif\0\0 not a TIFF header at all"]));
   assert.equal(text.hasExif, false);

@@ -16,13 +16,16 @@ def rat(x):
     x = abs(x); d = int(x); m = int((x - d) * 60); s = round(((x - d) * 60 - m) * 60 * 10000)
     return ((d, 1), (m, 1), (s, 10000))
 
-def exif(lat=None, lon=None, date="2025:12:16 10:00:00", off="+03:00"):
+def exif(lat=None, lon=None, date="2025:12:16 10:00:00", off="+03:00", alt=None):
     z = {"0th": {piexif.ImageIFD.Make: b"Apple", piexif.ImageIFD.Model: b"iPhone Test"},
          "Exif": {piexif.ExifIFD.DateTimeOriginal: date.encode()}, "GPS": {}, "1st": {}, "thumbnail": None}
     if off: z["Exif"][piexif.ExifIFD.OffsetTimeOriginal] = off.encode()
     if lat is not None:
         z["GPS"] = {piexif.GPSIFD.GPSLatitudeRef: b"N" if lat >= 0 else b"S", piexif.GPSIFD.GPSLatitude: rat(lat),
                     piexif.GPSIFD.GPSLongitudeRef: b"E" if lon >= 0 else b"W", piexif.GPSIFD.GPSLongitude: rat(lon)}
+        if alt is not None:
+            z["GPS"][piexif.GPSIFD.GPSAltitudeRef] = 1 if alt < 0 else 0
+            z["GPS"][piexif.GPSIFD.GPSAltitude] = (round(abs(alt) * 100), 100)
     return piexif.dump(z)
 
 def little_endian_tokyo():
@@ -57,6 +60,8 @@ img.save(f"{FIX}/png_plain.png")
 img.save(f"{FIX}/heic_gps_sydney.heic", exif=exif(-33.86880, 151.20930, off="+11:00"))   # libheif writes an iloc base_offset
 img.save(f"{FIX}/heic_nogps.heic", exif=exif())
 open(f"{FIX}/le_tokyo.jpg", "wb").write(little_endian_tokyo())
+img.save(f"{FIX}/jpeg_gps_inflight.jpg", exif=exif(47.10000, 4.20000, alt=10668.4))   # from a plane window
+img.save(f"{FIX}/jpeg_gps_deadsea.jpg", exif=exif(31.50000, 35.48000, alt=-430))      # below sea level
 
 os.makedirs(TRIP, exist_ok=True)
 for f in os.listdir(TRIP):

@@ -2,6 +2,7 @@
 // Each gap is decided on its own: a failure or an implausible detour affects only that gap, which is then drawn
 // as a straight line. Results are cached per gap. No DOM: fetch, storage and sleep are injected (tests mock them).
 import { decodePolyline, encodePolyline } from "./geo.js";
+import { TRIP } from "./trip.js";
 
 export const ROUTE = Object.freeze({
   BASE_URL: "https://router.project-osrm.org",   // public demo server: fair use, at most 1 request per second
@@ -12,7 +13,15 @@ export const ROUTE = Object.freeze({
   TIMEOUT_MS: 20_000,
   DETOUR_FACTOR: 3,           // a road leg longer than max(FACTOR x straight distance, straight + SLACK) is not believed
   DETOUR_SLACK_M: 3000,
-  CACHE_PREFIX: "pg.route.v1:",
+  // OSRM snaps each stop to a road. When two stops can't be joined by road (an ocean between them), it otherwise snaps
+  // one of them to a road it can reach, however far: a photo at JFK snapped to Portugal, and a "road" was drawn via
+  // Lisbon. Limiting the snap distance makes the router answer NoSegment instead (drawn straight).
+  SNAP_RADIUS_M: 5000,
+  // A long gap whose fastest drive takes more than this many times the time between the photos was not driven
+  // (e.g. a photo at the departure airport and the next one hours after landing): drawn straight, as a jump.
+  DRIVE_TIME_SLACK: 1.7,
+  CACHE_PREFIX: "pg.route.v2:",
+  OLD_CACHE_PREFIXES: ["pg.route.v1:"],   // v1 entries may hold such teleported roads
 });
 
 /**
@@ -26,6 +35,7 @@ export const ROUTE = Object.freeze({
  * @param {string} [deps.baseUrl]
  * @returns {Promise<{from:number,to:number,kind:"road"|"straight"|"none",reason:string,points:number[][],distance:number}[]>}
  *   reason: "routed" | "cached" | "jump" | "no-route" | "detour" | "unavailable" | "same" (kind "none": nothing to draw)
+ *   ("jump" also when the router's driving time shows the gap was too short to drive it)
  */
 export async function routeGaps(stops, gaps, deps = {}) {
   const ctx = {
@@ -37,6 +47,7 @@ export async function routeGaps(stops, gaps, deps = {}) {
     lastRequest: 0,
     stops,
   };
+  if (ctx.storage) for (const prefix of ROUTE.OLD_CACHE_PREFIXES) clearRouteCache(ctx.storage, prefix);
   const out = new Array(gaps.length);
   let done = 0;
   const settle = (i, seg) => { out[i] = seg; ctx.onProgress(++done, gaps.length); };
@@ -99,8 +110,8 @@ async function routeRun(ctx, gaps, run, settle) {
     }
     const points = joinSteps(leg.steps || []);
     if (points.length < 2) return settle(run[j], straight(stops, g, "unavailable"));
-    writeCache(ctx, a, b, { k: "r", p: encodePolyline(points, 6), d: Math.round(leg.distance) });
-    settle(run[j], road(a, b, g, points, leg.distance, "routed"));
+    writeCache(ctx, a, b, { k: "r", p: encodePolyline(points, 6), d: Math.round(leg.distance), t: Math.round(leg.duration) });
+    settle(run[j], tooShortToDrive(g, leg.duration) ? straight(stops, g, "jump") : road(a, b, g, points, leg.distance, "routed"));
   });
 }
 
@@ -108,7 +119,8 @@ async function routeRun(ctx, gaps, run, settle) {
 // OSRM error code such as "NoRoute"); rejects when the server can't be reached or keeps failing.
 async function request(ctx, pts) {
   const coords = pts.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
-  const url = `${ctx.baseUrl}/route/v1/driving/${coords}?overview=false&steps=true&geometries=polyline6`;
+  const radiuses = pts.map(() => ROUTE.SNAP_RADIUS_M).join(";");
+  const url = `${ctx.baseUrl}/route/v1/driving/${coords}?overview=false&steps=true&geometries=polyline6&radiuses=${radiuses}`;
   let lastErr;
   for (let attempt = 0; attempt <= ROUTE.RETRIES; attempt++) {
     const wait = ctx.lastRequest + ROUTE.MIN_INTERVAL_MS - Date.now();
@@ -124,6 +136,11 @@ async function request(ctx, pts) {
     throw new Error("HTTP " + res.status + " without an OSRM answer");
   }
   throw lastErr || new Error("routing failed");
+}
+
+// The gap is long and the time between the photos is far shorter than the drive: it was a flight (or similar).
+function tooShortToDrive(g, driveSeconds) {
+  return g.dist >= TRIP.JUMP_MIN_M && g.seconds > 0 && Number.isFinite(driveSeconds) && driveSeconds > ROUTE.DRIVE_TIME_SLACK * g.seconds;
 }
 
 function joinSteps(steps) {
@@ -150,6 +167,7 @@ function straight(stops, g, reason) {
 
 function fromCache(stops, g, hit) {
   if (hit.k === "r") {
+    if (tooShortToDrive(g, hit.t)) return straight(stops, g, "jump");   // the road is cached; the photo times differ per trip
     try { return road(stops[g.from], stops[g.to], g, decodePolyline(hit.p, 6), hit.d, "cached"); } catch (_) { /* fall through */ }
   }
   return straight(stops, g, hit.r || "no-route");
@@ -172,9 +190,9 @@ function writeCache(ctx, a, b, value) {
   }
 }
 
-export function clearRouteCache(storage) {
+export function clearRouteCache(storage, prefix = ROUTE.CACHE_PREFIX) {
   const keys = [];
-  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k && k.startsWith(ROUTE.CACHE_PREFIX)) keys.push(k); }
+  for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k && k.startsWith(prefix)) keys.push(k); }
   keys.forEach(k => storage.removeItem(k));
 }
 

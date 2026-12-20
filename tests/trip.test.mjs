@@ -41,6 +41,17 @@ test("classifyGaps: a flight is a jump; a drive and an untimed gap are routed", 
   assert.ok(Math.abs(g[0].dist - 53_800) < 300);
 });
 
+test("classifyGaps: a gap to or from a photo taken in the air is a jump, however slow; a mountain road is not", () => {
+  const A = (name, lat, lon, iso, alt) => ({ ...P(name, lat, lon, iso), alt });
+  const stops = groupStops([
+    A("airport", 32.0055, 34.8854, "2026-12-12T08:00:00Z", 40),
+    A("window", 34.5000, 31.0000, "2026-12-12T12:00:00Z", 10_668),   // 4 h later, ~430 km: slow, but from the air
+    A("landed", 37.9364, 23.9445, "2026-12-12T20:00:00Z", 30),
+    A("pass", 37.9800, 23.7000, "2026-12-12T23:00:00Z", 3_200),      // a high road: still driven
+  ]);
+  assert.deepEqual(classifyGaps(stops).map(g => g.kind), ["jump", "jump", "route"]);
+});
+
 import { tripDay, buildTrip } from "../js/trip.js";
 
 test("tripDay: a day runs 04:00 to 04:00 local time", () => {
